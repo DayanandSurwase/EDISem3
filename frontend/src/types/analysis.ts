@@ -41,7 +41,7 @@ export interface DiffFile {
   id: string
   path: string
   module: string
-  language: 'typescript' | 'sql' | 'yaml'
+  language: string
   status: 'modified' | 'added' | 'deleted'
   additions: number
   deletions: number
@@ -58,7 +58,7 @@ export interface ImpactedEntity {
   module: string
   entityType: 'function' | 'service' | 'endpoint' | 'schema' | 'worker' | 'ui-component'
   hopDistance: 0 | 1 | 2
-  layer: 'API Gateway' | 'Domain Core' | 'Persistence' | 'Event Bus' | 'Client SDK'
+  layer: 'API Gateway' | 'Domain Core' | 'Persistence' | 'Event Bus' | 'Client SDK' | 'Changed Files' | 'Candidate Tests'
   severity: RiskLevel
   confidence: number
   reason: string
@@ -67,7 +67,7 @@ export interface ImpactedEntity {
   untestedBranches: number
 }
 
-export type GraphLayer = 'changed' | 'hop1' | 'hop2' | 'datastore' | 'tests'
+export type GraphLayer = 'changed' | 'tests'
 
 export interface GraphNode {
   id: string
@@ -143,6 +143,8 @@ export interface RegressionTestCase {
 }
 
 export interface ChangesetAnalysis {
+  dataSource?: 'local_git' | 'github' | 'demo'
+  riskModel?: string
   id: string
   prNumber: string
   title: string
@@ -172,19 +174,16 @@ export interface ChangesetAnalysis {
 
 export interface ReportMetricPoint {
   week: string
-  fullSuiteMins: number
-  selectedSuiteMins: number
-  defectCapturePct: number
-  prsAnalyzed: number
+  changedFiles: number
+  candidateTests: number
+  riskScore: number
 }
 
 export interface ModuleHotspot {
   module: string
-  changes30d: number
-  avgRisk: number
-  defectDensity: number
-  testReductionPct: number
-  owner: string
+  filesChanged: number
+  linesChanged: number
+  candidateTests: number
 }
 
 /** One period of a PeakChart: the line, its hover labels, and the headline it pairs with. */
@@ -200,4 +199,4 @@ export interface ChartSeries {
   decimals?: number
 }
 
-export type ReportMetric = 'runtime' | 'capture' | 'prs'
+export type ReportMetric = 'changes' | 'tests' | 'risk'

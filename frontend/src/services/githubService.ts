@@ -1,4 +1,5 @@
 import type { GitHubBranch, GitHubCommit, GitHubRepository } from '../types/project'
+import { apiRequest } from './backend'
 
 const GITHUB_API_BASE = 'https://api.github.com'
 
@@ -212,4 +213,87 @@ export async function fetchUserRepositories(
   } catch (err: any) {
     return { success: false, error: err.message || 'Failed to fetch user repositories.' }
   }
+}
+
+// ---------------------------------------------------------------------------
+// Backend-managed GitHub OAuth & ML Repository Analysis
+// ---------------------------------------------------------------------------
+
+export interface GitHubOAuthStatus {
+  connected: boolean
+  login?: string
+  avatarUrl?: string
+  scope?: string
+}
+
+export interface GitHubAnalysisResponse {
+  repository: string
+  baseRef: string
+  targetRef: string
+  resolvedBase: string
+  resolvedTarget: string
+  changedFiles: Array<{ path: string; status: string; additions: number; deletions: number }>
+  changedFilesCount: number
+  linesAdded: number
+  linesDeleted: number
+  totalTestsDiscovered: number
+  selectedTestsCount: number
+  candidateTests: Array<{
+    path: string
+    language: string
+    confidence: number
+    reasons: string[]
+    mlScore?: number
+    mlSelected?: boolean
+    mlConfidence?: string
+  }>
+  defectRisk: {
+    modelUsed: string
+    riskScore: number
+    riskLevel: 'low' | 'medium' | 'high'
+    dataLimitations: string[]
+  }
+  mlSummary: {
+    model_used: string
+    label_meaning?: string
+    data_limitations: string[]
+  }
+}
+
+export async function startGitHubSignUpOrLogin(): Promise<void> {
+  const { authorizeUrl } = await apiRequest<{ authorizeUrl: string }>('/auth/github/signup')
+  window.location.href = authorizeUrl
+}
+
+export async function startGitHubOAuth(): Promise<void> {
+  const { authorizeUrl } = await apiRequest<{ authorizeUrl: string }>('/auth/github/login')
+  window.location.href = authorizeUrl
+}
+
+export async function getGitHubOAuthStatus(): Promise<GitHubOAuthStatus> {
+  return apiRequest<GitHubOAuthStatus>('/github/status')
+}
+
+export async function disconnectGitHubOAuth(): Promise<void> {
+  await apiRequest('/github/disconnect', { method: 'DELETE' })
+}
+
+export async function fetchBackendGitHubRepos(): Promise<GitHubRepository[]> {
+  return apiRequest<GitHubRepository[]>('/github/repos')
+}
+
+export async function fetchBackendGitHubBranches(owner: string, repo: string): Promise<GitHubBranch[]> {
+  return apiRequest<GitHubBranch[]>(`/github/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/branches`)
+}
+
+export async function analyzeGitHubRepository(
+  owner: string,
+  repo: string,
+  baseRef: string,
+  targetRef: string
+): Promise<GitHubAnalysisResponse> {
+  return apiRequest<GitHubAnalysisResponse>('/github/analyze', {
+    method: 'POST',
+    body: JSON.stringify({ owner, repo, baseRef, targetRef }),
+  })
 }

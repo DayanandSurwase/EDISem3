@@ -282,6 +282,7 @@ Thumbs.db
 
 # Editors & IDEs
 .vscode/*
+!.vscode/launch.json
 !.vscode/extensions.json
 .idea
 *.suo
@@ -292,3 +293,7 @@ Thumbs.db
 
 # Certificates & Keys
 *.pem
+
+# Disposable local Git integration smoke-test repository
+/.local_git_smoke_demo/
+/.demo_repos/

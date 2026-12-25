@@ -38,13 +38,15 @@ export function ImpactAnalysisPage({
 
   useEffect(() => {
     setSelectedEntityId(changeset.impactedEntities[0]?.id ?? '')
+    setHopFilter('all')
+    setSeverityFilter('all')
   }, [changeset])
 
   const combinedQuery = (localQuery || globalQuery).trim().toLowerCase()
 
   const filtered = changeset.impactedEntities.filter((e) => {
     if (hopFilter !== 'all' && e.hopDistance !== hopFilter) return false
-    if (severityFilter !== 'all' && e.severity !== severityFilter) return false
+    if (changeset.dataSource !== 'local_git' && severityFilter !== 'all' && e.severity !== severityFilter) return false
     if (
       combinedQuery &&
       !e.name.toLowerCase().includes(combinedQuery) &&
@@ -70,10 +72,10 @@ export function ImpactAnalysisPage({
   return (
     <div className="space-y-8">
       <SectionHeader
-        kicker={`Static + Semantic Propagation · ${changeset.prNumber}`}
+        kicker={`${changeset.dataSource === 'local_git' ? 'Static Repository Evidence' : 'Static + Semantic Propagation'} · ${changeset.prNumber}`}
         title="Impact"
         highlight="Analysis"
-        description="Trace how modified functions and database contracts propagate across API routes, asynchronous workers, and downstream consumers."
+        description={changeset.dataSource === 'local_git' ? 'Review changed source files and candidate tests linked by static import or path evidence. Runtime propagation is not inferred.' : 'Trace how modified functions and database contracts propagate across API routes, asynchronous workers, and downstream consumers.'}
         actions={
           <>
             <SecondaryButton size="sm" onClick={() => onNavigate('dependency-graph')}>
@@ -92,27 +94,27 @@ export function ImpactAnalysisPage({
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
         <Card padded="sm">
           <div className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted">
-            Direct Changes (0-Hop)
+            {changeset.dataSource === 'local_git' ? 'Changed Source Files' : 'Direct Changes (0-Hop)'}
           </div>
           <div className="mt-2 text-[28px] font-bold text-ink">{directCount}</div>
         </Card>
         <Card padded="sm">
           <div className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted">
-            1-Hop Callers
+            {changeset.dataSource === 'local_git' ? 'Candidate Test Files' : '1-Hop Callers'}
           </div>
           <div className="mt-2 text-[28px] font-bold text-sage-deep">{hop1Count}</div>
         </Card>
         <Card padded="sm">
           <div className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted">
-            2-Hop Downstream
+            {changeset.dataSource === 'local_git' ? 'Static File Links' : '2-Hop Downstream'}
           </div>
-          <div className="mt-2 text-[28px] font-bold text-ink">{hop2Count}</div>
+          <div className="mt-2 text-[28px] font-bold text-ink">{changeset.dataSource === 'local_git' ? changeset.graphEdges.length : hop2Count}</div>
         </Card>
         <Card padded="sm">
           <div className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted">
-            Untested Branches
+            {changeset.dataSource === 'local_git' ? 'Coverage Data' : 'Untested Branches'}
           </div>
-          <div className="mt-2 text-[28px] font-bold text-danger-ink">{untestedTotal}</div>
+          <div className="mt-2 text-[28px] font-bold text-danger-ink">{changeset.dataSource === 'local_git' ? '—' : untestedTotal}</div>
         </Card>
       </div>
 
@@ -120,10 +122,10 @@ export function ImpactAnalysisPage({
       <Card padded="sm" className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
         <div className="flex flex-wrap items-center gap-2">
           {[
-            { label: 'All Hops', value: 'all' as const },
-            { label: 'Direct (0-Hop)', value: 0 as const },
-            { label: '1-Hop Callers', value: 1 as const },
-            { label: '2-Hop Downstream', value: 2 as const },
+            { label: changeset.dataSource === 'local_git' ? 'All Evidence' : 'All Hops', value: 'all' as const },
+            { label: changeset.dataSource === 'local_git' ? 'Changed Files' : 'Direct (0-Hop)', value: 0 as const },
+            { label: changeset.dataSource === 'local_git' ? 'Candidate Tests' : '1-Hop Callers', value: 1 as const },
+            ...(changeset.dataSource === 'local_git' ? [] : [{ label: '2-Hop Downstream', value: 2 as const }]),
           ].map((tab) => (
             <button
               key={String(tab.value)}
@@ -140,7 +142,7 @@ export function ImpactAnalysisPage({
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
-          <select
+          {changeset.dataSource !== 'local_git' && <select
             aria-label="Filter by severity"
             value={severityFilter}
             onChange={(e) => setSeverityFilter(e.target.value as 'all' | RiskLevel)}
@@ -151,7 +153,7 @@ export function ImpactAnalysisPage({
             <option value="high">High</option>
             <option value="medium">Medium</option>
             <option value="low">Low</option>
-          </select>
+          </select>}
 
           <div className="relative w-full sm:w-[240px]">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
@@ -173,10 +175,10 @@ export function ImpactAnalysisPage({
             <table className="w-full border-collapse text-left">
               <thead>
                 <tr className="border-b border-line bg-mist text-[11px] font-semibold uppercase tracking-[0.08em] text-muted">
-                  <th className="px-5 py-3.5">Impacted Entity</th>
-                  <th className="px-4 py-3.5">Layer / Hop</th>
-                  <th className="px-4 py-3.5">Confidence</th>
-                  <th className="px-4 py-3.5">Severity</th>
+                  <th className="px-5 py-3.5">{changeset.dataSource === 'local_git' ? 'Repository File' : 'Impacted Entity'}</th>
+                  <th className="px-4 py-3.5">{changeset.dataSource === 'local_git' ? 'Evidence Type' : 'Layer / Hop'}</th>
+                  <th className="px-4 py-3.5">{changeset.dataSource === 'local_git' ? 'Evidence / Model Score' : 'Confidence'}</th>
+                  {changeset.dataSource !== 'local_git' && <th className="px-4 py-3.5">Severity</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-line">
@@ -203,9 +205,9 @@ export function ImpactAnalysisPage({
                       <td className="px-4 py-4">
                         <div className="text-[13px] font-medium text-ink-soft">{entity.layer}</div>
                         <div className="mt-0.5 text-[11px] text-muted font-normal">
-                          {entity.hopDistance === 0
-                            ? 'Direct AST edit'
-                            : `${entity.hopDistance}-hop propagation`}
+                          {changeset.dataSource === 'local_git'
+                            ? entity.hopDistance === 0 ? 'Changed in Git diff' : 'Static test-file match'
+                            : entity.hopDistance === 0 ? 'Direct AST edit' : `${entity.hopDistance}-hop propagation`}
                         </div>
                       </td>
                       <td className="px-4 py-4">
@@ -217,19 +219,17 @@ export function ImpactAnalysisPage({
                             />
                           </div>
                           <span className="font-mono text-[12px] text-ink-soft">
-                            {Math.round(entity.confidence * 100)}%
+                            {Math.round(entity.confidence * 100)}%{changeset.dataSource === 'local_git' && entity.hopDistance > 0 ? ' model score' : ''}
                           </span>
                         </div>
                       </td>
-                      <td className="px-4 py-4">
-                        <RiskBadge level={entity.severity} />
-                      </td>
+                      {changeset.dataSource !== 'local_git' && <td className="px-4 py-4"><RiskBadge level={entity.severity} /></td>}
                     </tr>
                   )
                 })}
                 {filtered.length === 0 && (
                   <tr>
-                    <td colSpan={4} className="px-6 py-12 text-center text-[14px] text-muted font-normal">
+                    <td colSpan={changeset.dataSource === 'local_git' ? 3 : 4} className="px-6 py-12 text-center text-[14px] text-muted font-normal">
                       No impacted entities match the current filter criteria.
                     </td>
                   </tr>
@@ -246,7 +246,7 @@ export function ImpactAnalysisPage({
               <div className="space-y-2 border-b border-line pb-5">
                 <div className="flex items-center justify-between gap-2">
                   <Chip>{activeEntity.module}</Chip>
-                  <RiskBadge level={activeEntity.severity} />
+                  {changeset.dataSource !== 'local_git' && <RiskBadge level={activeEntity.severity} />}
                 </div>
                 <h2 className="pt-1 font-mono text-[20px] font-semibold text-ink break-all">
                   {activeEntity.name}
@@ -258,17 +258,17 @@ export function ImpactAnalysisPage({
 
               <div className="space-y-2">
                 <div className="text-[11px] font-semibold uppercase tracking-[0.08em] text-sage-deep">
-                  Propagation Rationale
+                  {changeset.dataSource === 'local_git' ? 'Static Evidence' : 'Propagation Rationale'}
                 </div>
                 <p className="text-[14px] leading-[22px] text-ink-soft font-normal">
                   {activeEntity.reason}
                 </p>
               </div>
 
-              <div className="space-y-2.5">
+              {changeset.dataSource !== 'local_git' && <div className="space-y-2.5">
                 <div className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.08em] text-muted">
                   <GitMerge className="h-3.5 w-3.5 text-sage-deep" />
-                  Call &amp; Contract Trace
+                  {changeset.dataSource === 'local_git' ? 'Static File Links' : 'Call & Contract Trace'}
                 </div>
                 <div className="rounded-[14px] border border-line bg-mist p-3.5 space-y-2">
                   {activeEntity.callPath.map((step, i) => (
@@ -280,9 +280,21 @@ export function ImpactAnalysisPage({
                     </div>
                   ))}
                 </div>
-              </div>
+              </div>}
 
-              <div className="space-y-2.5">
+              {changeset.dataSource === 'local_git' && <div className="space-y-2.5">
+                <div className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.08em] text-muted">
+                  <Layers className="h-3.5 w-3.5 text-sage-deep" />
+                  {activeEntity.hopDistance === 0 ? 'Linked Candidate Test Files' : 'Changed Files Linked to Candidate'}
+                </div>
+                <div className="space-y-2">
+                  {(activeEntity.hopDistance === 0
+                    ? changeset.tests.filter((test) => test.linkedEntities.includes(activeEntity.filePath)).map((test) => test.filePath)
+                    : activeEntity.callPath.filter((path) => path !== activeEntity.filePath)
+                  ).map((path) => <div key={path} className="rounded-[12px] border border-line bg-mist px-3.5 py-2.5 font-mono text-[12px] text-ink-soft break-all">{path}</div>)}
+                </div>
+              </div>}
+              {changeset.dataSource !== 'local_git' && <div className="space-y-2.5">
                 <div className="flex items-center justify-between">
                   <span className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.08em] text-muted">
                     <Layers className="h-3.5 w-3.5 text-sage-deep" />
@@ -314,7 +326,7 @@ export function ImpactAnalysisPage({
                     )
                   })}
                 </div>
-              </div>
+              </div>}
 
               <SecondaryButton
                 size="sm"

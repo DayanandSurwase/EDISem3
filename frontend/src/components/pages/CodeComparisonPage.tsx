@@ -90,10 +90,12 @@ export function CodeComparisonPage({
   return (
     <div className="space-y-8">
       <SectionHeader
-        kicker={`AST Diff Intelligence · ${changeset.prNumber}`}
+        kicker={`Repository Diff · ${changeset.prNumber}`}
         title="Code"
         highlight="Comparison"
-        description="Inspect line-level code mutations, modified AST symbol signatures, and AI semantic annotations linked directly to impacted regression tests."
+        description={changeset.dataSource === 'local_git'
+          ? 'Inspect the exact unified diff read from the selected Git comparison. Static import evidence is summarized in the dependency view.'
+          : 'Inspect line-level code changes for this analysis.'}
         actions={
           <div className="flex items-center gap-2 rounded-[12px] border border-line bg-paper p-1">
             <button
@@ -160,7 +162,7 @@ export function CodeComparisonPage({
                         <FileCode2 className="h-3.5 w-3.5 text-sage-deep shrink-0" />
                         {file.path.split('/').pop()}
                       </span>
-                      <RiskBadge level={file.riskLevel} />
+                      {changeset.dataSource !== 'local_git' && <RiskBadge level={file.riskLevel} />}
                     </div>
                     <div className="mt-1 font-mono text-[11.5px] text-muted truncate">
                       {file.path}
@@ -181,9 +183,10 @@ export function CodeComparisonPage({
           {activeFile && (
             <Card padded="sm" className="space-y-3">
               <div className="text-[11px] font-semibold uppercase tracking-[0.08em] text-sage-deep">
-                AST Symbol Deltas
+              {activeFile.symbols.length ? 'Changed Symbol Deltas' : 'Symbol Analysis'}
               </div>
               <div className="space-y-2.5">
+                {!activeFile.symbols.length && <p className="text-[12px] leading-relaxed text-muted">No symbol-level analysis is available for this repository snapshot. The line diff below is taken directly from Git.</p>}
                 {activeFile.symbols.map((sym) => (
                   <div
                     key={sym.name}
@@ -221,7 +224,7 @@ export function CodeComparisonPage({
                   <span className="font-mono text-[13px] font-medium text-ink truncate">
                     {activeFile.path}
                   </span>
-                  <RiskBadge level={activeFile.riskLevel} score={activeFile.riskScore} />
+                  {changeset.dataSource !== 'local_git' && <RiskBadge level={activeFile.riskLevel} score={activeFile.riskScore} />}
                 </div>
 
                 <div className="flex items-center gap-3">

@@ -1,9 +1,9 @@
 /**
  * Project and repository integration types for CodeSentra AI.
- * Supports GitHub App/OAuth, public GitHub URL import, and local ZIP project archives.
+ * Supports GitHub import, local Git tracking, and local ZIP archives.
  */
 
-export type ProjectSourceType = 'github_oauth' | 'github_url' | 'local_upload'
+export type ProjectSourceType = 'github_oauth' | 'github_url' | 'local_upload' | 'local_git'
 
 export type ProjectImportStatus = 'pending' | 'uploading' | 'parsing' | 'ready' | 'analyzed' | 'failed'
 
@@ -73,11 +73,64 @@ export interface ProjectRecord {
     githubRepo?: string
     baselineArchiveName?: string
     targetArchiveName?: string
+    targetStoragePath?: string
     archiveSizeBytes?: number
     commitSha?: string
     prNumber?: string
     stars?: number
+    headSha?: string
+    trackingMode?: 'local_read_only'
+    analysis?: Record<string, any>
   }
+}
+
+export interface LocalGitAnalysis {
+  projectId: string
+  repository: string
+  branch: string
+  headSha: string
+  baseRef: string
+  targetRef: string
+  summary: {
+    changedFiles: number
+    changedSourceFiles: number
+    linesAdded: number
+    linesDeleted: number
+    testFilesFound: number
+    impactedTestFiles: number
+  }
+  changedFiles: Array<{
+    path: string
+    status: string
+    additions: number
+    deletions: number
+    diffLines?: Array<{
+      type: 'context' | 'added' | 'removed'
+      oldLine?: number
+      newLine?: number
+      content: string
+    }>
+  }>
+  testCandidates: Array<{
+    testId: string
+    score: number
+    evidence: string[]
+    impactType: 'direct_import' | 'path_match'
+    relatedChangedPaths?: string[]
+  }>
+  mlPredictions?: {
+    modelUsed: string
+    predictions: Array<{ test_id: string; score: number; selected: boolean; confidence: string }>
+    dataLimitations: string[]
+  }
+  defectRisk?: {
+    modelUsed: string
+    riskScore: number
+    riskLevel: 'low' | 'medium' | 'high'
+    dataLimitations: string[]
+  }
+  analysisMethod: string
+  limitations: string[]
 }
 
 export interface ProjectImportFormState {

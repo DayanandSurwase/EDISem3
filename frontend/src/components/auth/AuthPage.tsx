@@ -15,6 +15,8 @@ import {
   User,
 } from 'lucide-react'
 import type { AuthMode, UserSession } from '../../types/auth'
+import { authenticate } from '../../services/backend'
+import { startGitHubSignUpOrLogin } from '../../services/githubService'
 
 interface AuthPageProps {
   initialMode?: AuthMode
@@ -39,7 +41,7 @@ export function AuthPage({ initialMode = 'sign-in', onAuthenticated, onBack }: A
 
   const isSignUp = mode === 'sign-up'
 
-  const handleAuthSubmit = (e: React.FormEvent) => {
+  const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     setErrorMessage(null)
     setSuccessMessage(null)
@@ -77,35 +79,35 @@ export function AuthPage({ initialMode = 'sign-in', onAuthenticated, onBack }: A
     }
 
     setIsLoading(true)
-
-    // Real, reliable authentication processing
-    setTimeout(() => {
-      setIsLoading(false)
-      const userSession: UserSession = {
-        name: isSignUp ? name.trim() : trimmedEmail.split('@')[0].replace(/[._-]/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()),
+    try {
+      const result = await authenticate(isSignUp ? 'sign-up' : 'sign-in', {
         email: trimmedEmail,
-        organization: isSignUp && organization.trim()
-          ? organization.trim()
-          : trimmedEmail.split('@')[1]?.split('.')[0]?.toUpperCase() + ' Engineering',
-        method: 'password',
-      }
-      onAuthenticated(userSession, rememberMe)
-    }, 700)
+        password,
+        ...(isSignUp ? { name: name.trim(), organization: organization.trim() } : {}),
+      })
+      onAuthenticated({ ...result.user, method: 'password', accessToken: result.accessToken }, rememberMe)
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? error.message : 'Unable to sign in. Please try again.')
+    } finally {
+      setIsLoading(false)
+    }
   }
 
-  const handleOAuthLogin = (provider: 'github' | 'google') => {
-    setIsLoading(true)
+  const handleOAuthLogin = async (provider: 'github' | 'google') => {
     setErrorMessage(null)
-    setTimeout(() => {
-      setIsLoading(false)
-      const userSession: UserSession = {
-        name: provider === 'github' ? 'Senior Staff Engineer' : 'Lead Architect',
-        email: provider === 'github' ? 'engineer@github.codesentra.internal' : 'architect@google.codesentra.internal',
-        organization: 'Enterprise Core Services',
-        method: 'sso',
+    if (provider === 'github') {
+      setIsLoading(true)
+      try {
+        await startGitHubSignUpOrLogin()
+      } catch (error) {
+        setIsLoading(false)
+        setErrorMessage(
+          error instanceof Error ? error.message : 'Unable to start GitHub OAuth sign-in.'
+        )
       }
-      onAuthenticated(userSession, rememberMe)
-    }, 600)
+      return
+    }
+    setErrorMessage('Google SSO is not configured yet. Please use GitHub or email/password.')
   }
 
   const handleForgotPassword = () => {
@@ -413,7 +415,7 @@ export function AuthPage({ initialMode = 'sign-in', onAuthenticated, onBack }: A
 
       {/* Subtle Footer */}
       <div className="w-full max-w-7xl mx-auto px-6 py-6 text-center text-[12px] text-[#878787] border-t border-[#2E2E2E]/50">
-        Protected by CodeSentra Zero-Trust Architecture · SOC 2 Type II Compliant
+        Use a unique password for this demonstration account. Authentication is handled by the CodeSentra backend.
       </div>
     </div>
   )

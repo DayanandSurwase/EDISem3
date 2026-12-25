@@ -17,8 +17,9 @@ import {
 } from 'lucide-react'
 import type { PageId } from '../../types/analysis'
 import type { UserSession } from '../../types/auth'
-import type { ProjectRecord, ProjectSourceType } from '../../types/project'
-import { deleteProjectRecord, isSupabaseConfigured, listProjectRecords } from '../../lib/supabase'
+import type { LocalGitAnalysis, ProjectRecord, ProjectSourceType } from '../../types/project'
+import { deleteProjectRecord, listProjectRecords } from '../../services/backendStore'
+import { analyzeLocalRepository } from '../../services/localGit'
 import { Card, Chip, PrimaryButton, SecondaryButton, SectionHeader } from '../ui/Primitives'
 
 function GithubIcon({ className = 'w-3.5 h-3.5' }: { className?: string }) {
@@ -47,6 +48,9 @@ export function ProjectsPage({ user, onNavigate, onSelectProject }: ProjectsPage
   const [sourceFilter, setSourceFilter] = useState<FilterSource>('all')
   const [deletingId, setDeletingId] = useState<string | null>(null)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
+  const [localAnalysis, setLocalAnalysis] = useState<Record<string, LocalGitAnalysis>>({})
+  const [localAnalysisError, setLocalAnalysisError] = useState<Record<string, string>>({})
+  const [analyzingProjectId, setAnalyzingProjectId] = useState<string | null>(null)
 
   const loadProjects = async (showLoadingState = true) => {
     if (showLoadingState) setIsLoading(true)
@@ -79,12 +83,30 @@ export function ProjectsPage({ user, onNavigate, onSelectProject }: ProjectsPage
 
     setDeletingId(id)
     try {
-      await deleteProjectRecord(id)
+      const result = await deleteProjectRecord(id)
+      if (!result.success) throw new Error(result.error || 'Could not delete project.')
       setProjects((prev) => prev.filter((p) => p.id !== id))
     } catch (err: any) {
       alert(`Failed to delete project: ${err.message}`)
     } finally {
       setDeletingId(null)
+    }
+  }
+
+  const handleAnalyzeLocal = async (event: React.MouseEvent, projectId: string) => {
+    event.stopPropagation()
+    setAnalyzingProjectId(projectId)
+    setLocalAnalysisError((previous) => ({ ...previous, [projectId]: '' }))
+    try {
+      const result = await analyzeLocalRepository(projectId)
+      setLocalAnalysis((previous) => ({ ...previous, [projectId]: result }))
+    } catch (error) {
+      setLocalAnalysisError((previous) => ({
+        ...previous,
+        [projectId]: error instanceof Error ? error.message : 'Local analysis failed.',
+      }))
+    } finally {
+      setAnalyzingProjectId(null)
     }
   }
 
@@ -128,6 +150,13 @@ export function ProjectsPage({ user, onNavigate, onSelectProject }: ProjectsPage
           <span className="inline-flex items-center gap-1.5 rounded-[4px] border border-[rgba(245,166,35,0.3)] bg-[rgba(245,166,35,0.1)] px-2 py-0.5 text-label-12-mono font-medium text-[#F5A623]">
             <Archive className="h-3 w-3" />
             ZIP Archive
+          </span>
+        )
+      case 'local_git':
+        return (
+          <span className="inline-flex items-center gap-1.5 rounded-[4px] border border-[rgba(34,160,107,0.3)] bg-[rgba(34,160,107,0.1)] px-2 py-0.5 text-label-12-mono font-medium text-[#22A06B]">
+            <FolderGit2 className="h-3 w-3" />
+            Local Git
           </span>
         )
     }
@@ -189,17 +218,10 @@ export function ProjectsPage({ user, onNavigate, onSelectProject }: ProjectsPage
         <div className="flex items-center gap-2.5 text-[#A0A0A0]">
           <Database className="h-4 w-4 text-[#EDEDED]" />
           <span>Storage Engine:</span>
-          {isSupabaseConfigured() ? (
-            <span className="inline-flex items-center gap-1.5 font-medium text-[#22A06B]">
-              <span className="h-1.5 w-1.5 rounded-full bg-[#22A06B]" />
-              Supabase PostgreSQL & Private Storage Bucket Connected
-            </span>
-          ) : (
-            <span className="inline-flex items-center gap-1.5 font-medium text-[#F5A623]">
-              <span className="h-1.5 w-1.5 rounded-full bg-[#F5A623]" />
-              Local Persistent Fallback (Configure VITE_SUPABASE_URL for cloud sync)
-            </span>
-          )}
+          <span className={`inline-flex items-center gap-1.5 font-medium ${isLocalMode ? 'text-[#F5A623]' : 'text-[#22A06B]'}`}>
+            <span className={`h-1.5 w-1.5 rounded-full ${isLocalMode ? 'bg-[#F5A623]' : 'bg-[#22A06B]'}`} />
+            {isLocalMode ? 'Local demo storage' : 'CodeSentra API & SQLite'}
+          </span>
         </div>
         <div className="text-label-12-mono text-[#878787]">
           Total Projects: <span className="text-[#EDEDED] font-medium">{projects.length}</span>
@@ -216,6 +238,7 @@ export function ProjectsPage({ user, onNavigate, onSelectProject }: ProjectsPage
               { id: 'github_url', label: 'GitHub URL' },
               { id: 'github_oauth', label: 'GitHub App' },
               { id: 'local_upload', label: 'Local ZIP' },
+              { id: 'local_git', label: 'Local Git' },
             ] as const
           ).map((tab) => (
             <button
@@ -301,7 +324,7 @@ export function ProjectsPage({ user, onNavigate, onSelectProject }: ProjectsPage
           {filteredProjects.map((project) => (
             <div
               key={project.id}
-              onClick={() => onSelectProject(project)}
+              onClick={(event) => project.sourceType === 'local_git' ? handleAnalyzeLocal(event, project.id) : onSelectProject(project)}
               className="group relative flex flex-col justify-between rounded-[8px] border border-[#2E2E2E] bg-[#000000] p-4.5 hover:border-[#454545] hover:bg-[#0A0A0A] transition-colors cursor-pointer"
             >
               {/* Card Top: Source badge, status & delete button */}
@@ -378,6 +401,39 @@ export function ProjectsPage({ user, onNavigate, onSelectProject }: ProjectsPage
                 )}
               </div>
 
+              {project.sourceType === 'local_git' && (
+                <div className="space-y-2" onClick={(event) => event.stopPropagation()}>
+                  <button
+                    type="button"
+                    onClick={(event) => handleAnalyzeLocal(event, project.id)}
+                    disabled={analyzingProjectId === project.id}
+                    className="inline-flex items-center gap-1.5 rounded-[5px] border border-[#2E2E2E] bg-[#090909] px-2.5 py-1.5 text-[11px] text-[#EDEDED] hover:border-[#555] disabled:opacity-60"
+                  >
+                    {analyzingProjectId === project.id ? <Loader2 className="h-3 w-3 animate-spin" /> : <RefreshCw className="h-3 w-3" />}
+                    Refresh local analysis
+                  </button>
+                  {localAnalysisError[project.id] && (
+                    <p className="text-[11px] text-[#E5484D]">{localAnalysisError[project.id]}</p>
+                  )}
+                  {localAnalysis[project.id] && (
+                    <div className="rounded-[5px] border border-[#1F1F1F] bg-[#070707] p-2.5 text-[11px] text-[#A0A0A0]">
+                      <div className="font-mono text-[#EDEDED]">
+                        {localAnalysis[project.id].summary.changedFiles} changed files · {localAnalysis[project.id].summary.impactedTestFiles} test-file matches
+                      </div>
+                      <div className="mt-1 max-h-24 space-y-1 overflow-y-auto">
+                        {localAnalysis[project.id].testCandidates.slice(0, 4).map((candidate) => (
+                          <div key={candidate.testId} className="truncate">
+                            <code>{candidate.testId}</code>
+                            <span className="ml-2 text-[#60A5FA]">{candidate.impactType === 'direct_import' ? 'direct import' : 'path match'}</span>
+                          </div>
+                        ))}
+                        {localAnalysis[project.id].testCandidates.length === 0 && <div>No static test matches found.</div>}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* Card Bottom: Metadata and Open Action */}
               <div className="flex items-center justify-between pt-2 border-t border-[#1F1F1F] text-label-12-mono text-[#878787]">
                 <div className="flex items-center gap-2">
@@ -386,7 +442,7 @@ export function ProjectsPage({ user, onNavigate, onSelectProject }: ProjectsPage
                   {project.filesCount > 0 && <span>· {project.filesCount} files</span>}
                 </div>
                 <div className="flex items-center gap-1 text-[#EDEDED] font-medium group-hover:translate-x-0.5 transition-transform">
-                  <span>Open</span>
+                  <span>{project.sourceType === 'local_git' ? 'Analyze' : 'Open'}</span>
                   <ArrowRight className="h-3 w-3" />
                 </div>
               </div>

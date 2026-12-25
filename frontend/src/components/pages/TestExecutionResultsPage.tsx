@@ -11,6 +11,7 @@ import {
 } from 'lucide-react'
 import type { ChangesetAnalysis, PageId, RegressionTestCase } from '../../types/analysis'
 import { buildPassRateSeries } from '../../data/chartSeries'
+import type { LocalTestRunResult } from '../../services/localGit'
 import { PeakChartPanel } from '../charts/PeakChartPanel'
 import {
   Card,
@@ -25,8 +26,8 @@ interface TestExecutionResultsPageProps {
   changeset: ChangesetAnalysis
   selectedTests: RegressionTestCase[]
   isRunning: boolean
-  runProgressPct: number
   runCount: number
+  executionResult: LocalTestRunResult | null
   onRunSelectedTests: () => void
   onNavigate: (page: PageId) => void
 }
@@ -35,8 +36,8 @@ export function TestExecutionResultsPage({
   changeset,
   selectedTests,
   isRunning,
-  runProgressPct,
   runCount,
+  executionResult,
   onRunSelectedTests,
   onNavigate,
 }: TestExecutionResultsPageProps) {
@@ -52,9 +53,9 @@ export function TestExecutionResultsPage({
     setFocusedTestId(firstFail?.id ?? '')
   }, [changeset, selectedTests.length])
 
-  const filtered = selectedTests.filter((t) =>
-    statusFilter === 'all' ? true : t.lastRunStatus === statusFilter
-  )
+  const filtered = changeset.dataSource === 'local_git'
+    ? selectedTests
+    : selectedTests.filter((t) => statusFilter === 'all' ? true : t.lastRunStatus === statusFilter)
 
   const focusedTest =
     filtered.find((t) => t.id === focusedTestId) ??
@@ -62,16 +63,27 @@ export function TestExecutionResultsPage({
     failedTests[0] ??
     selectedTests[0]
 
-  const totalDurationSec = selectedTests.reduce((s, t) => s + t.lastDurationSec, 0)
+  const totalDurationSec = executionResult?.durationSeconds ?? selectedTests.reduce((s, t) => s + t.lastDurationSec, 0)
   const totalDurationMin = (totalDurationSec / 60).toFixed(1)
+  const passedCount = executionResult?.counts.passed ?? passedTests.length
+  const failedCount = executionResult?.counts.failed ?? failedTests.length
+  const skippedCount = executionResult?.counts.skipped ?? flakyTests.length
 
-  const runNumber = 8420 + runCount
-  const passRate = selectedTests.length
-    ? Math.round((passedTests.length / selectedTests.length) * 1000) / 10
-    : 100
-  const passSeries = useMemo(() => buildPassRateSeries(passRate, runNumber), [passRate, runNumber])
+  const runNumber = runCount
+  const executedCount = executionResult
+    ? executionResult.counts.passed + executionResult.counts.failed + executionResult.counts.skipped
+    : 0
+  const passRate = executedCount
+    ? Math.round((executionResult!.counts.passed / executedCount) * 1000) / 10
+    : 0
+  const passSeries = useMemo(
+    () => buildPassRateSeries(passRate, runNumber, executionResult?.summary || 'No run yet', executedCount),
+    [passRate, runNumber, executionResult?.summary, executedCount]
+  )
 
-  const suiteBreakdown = (['Unit', 'Integration', 'Contract', 'E2E'] as const)
+  const suiteBreakdown = executionResult
+    ? [{ suite: 'pytest', total: executedCount, passed: executionResult.counts.passed, failed: executionResult.counts.failed, flaky: 0, other: executionResult.counts.skipped }]
+    : changeset.dataSource === 'local_git' ? [] : (['Unit', 'Integration', 'Contract', 'E2E'] as const)
     .map((suite) => {
       const inSuite = selectedTests.filter((t) => t.suite === suite)
       return {
@@ -88,10 +100,10 @@ export function TestExecutionResultsPage({
   return (
     <div className="space-y-8">
       <SectionHeader
-        kicker={`CI Pipeline Runner · Run #${runNumber}`}
+        kicker={`Local pytest runner · Run #${runNumber}`}
         title="Test Execution"
         highlight="Results"
-        description="Inspect targeted regression execution outcomes, failure stack traces, implicated PR lines, and AI root-cause hypotheses."
+        description="Inspect the real pytest command result for the selected candidate test files."
         actions={
           <>
             <SecondaryButton size="sm" onClick={() => onNavigate('code-comparison')}>
@@ -108,7 +120,7 @@ export function TestExecutionResultsPage({
               ) : (
                 <Play className="h-3.5 w-3.5 fill-current" />
               )}
-              {isRunning ? `Executing (${runProgressPct}%)` : 'Re-Run Selected Suite'}
+              {isRunning ? 'Running pytest…' : 'Re-Run Selected Suite'}
             </PrimaryButton>
           </>
         }
@@ -120,33 +132,53 @@ export function TestExecutionResultsPage({
           <div className="flex items-center justify-between text-[13px]">
             <span className="flex items-center gap-2 font-semibold text-ink">
               <Terminal className="h-4 w-4 text-sage-deep" />
-              Dispatching {selectedTests.length} targeted tests across parallel Ephemeral Workers...
+              Running {selectedTests.length} selected test files with pytest on this machine...
             </span>
-            <span className="font-mono-code font-bold text-sage-ink">{runProgressPct}%</span>
           </div>
           <div className="h-2.5 w-full rounded-full bg-paper border border-line overflow-hidden">
             <div
-              className="h-full bg-sage transition-all duration-150"
-              style={{ width: `${runProgressPct}%` }}
+              className="h-full w-1/3 animate-pulse rounded-full bg-sage"
             />
           </div>
+        </Card>
+      )}
+
+      {executionResult && (
+        <Card className="space-y-3" padded="sm">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="font-semibold text-ink">{executionResult.summary}</div>
+        <Chip variant={executionResult.status === 'passed' ? 'success' : 'neutral'}>
+              {executionResult.status.toUpperCase()} · {executionResult.durationSeconds.toFixed(2)}s
+            </Chip>
+          </div>
+          <div className="text-[12px] text-muted">Executed: {executionResult.testPaths.join(', ') || 'No test files'}</div>
+          <div className="flex flex-wrap gap-4 text-[12px] text-muted">
+            <span>Passed {executionResult.counts.passed}</span><span>Failed {executionResult.counts.failed}</span><span>Skipped {executionResult.counts.skipped}</span>
+          </div>
+          {(executionResult.stdout || executionResult.stderr) && (
+            <pre className="max-h-72 overflow-auto whitespace-pre-wrap rounded-[10px] border border-line bg-mist p-3 text-[11px] text-ink">
+              {[executionResult.stdout, executionResult.stderr].filter(Boolean).join('\n')}
+            </pre>
+          )}
         </Card>
       )}
 
       {/* Pass-rate trend + Summary KPIs */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-start">
         <div className="lg:col-span-5 xl:col-span-4">
-          <PeakChartPanel
+          {executionResult ? <PeakChartPanel
             series={passSeries}
-            defaultPeriod="Last 12 runs"
+            defaultPeriod="Latest run"
             title="Targeted suite pass rate"
             valueSuffix="%"
             decimals={1}
-            updatedText={isRunning ? `Run #${runNumber} · executing` : `Run #${runNumber} · complete`}
+            updatedText={`Run #${runNumber} · ${executionResult.status}`}
             tone="sage"
             formatValue={(v) => `${v.toFixed(1)}%`}
             maxWidth={420}
-          />
+          /> : <Card className="flex min-h-48 items-center justify-center text-center text-[13px] text-muted">
+            {isRunning ? 'Pytest is running; results will appear when the process exits.' : 'Run selected local test files to record a real pass rate.'}
+          </Card>}
         </div>
 
         <div className="lg:col-span-7 xl:col-span-8 space-y-4">
@@ -157,7 +189,7 @@ export function TestExecutionResultsPage({
               </div>
               <div className="mt-2 text-[28px] font-bold text-ink">{selectedTests.length}</div>
               <div className="mt-1 text-[12px] text-muted">
-                {(changeset.totalRepoTests - selectedTests.length).toLocaleString()} skipped by AI
+                {executionResult ? `${executionResult.testPaths.length} files submitted to pytest` : 'Candidate files selected; not run yet'}
               </div>
             </Card>
             <Card padded="sm">
@@ -166,37 +198,34 @@ export function TestExecutionResultsPage({
               </div>
               <div className="mt-2 flex items-center gap-2 text-[28px] font-bold text-ink">
                 <CheckCircle2 className="h-5 w-5 text-sage" />
-                {passedTests.length}
+                {passedCount}
               </div>
               <div className="mt-1 text-[12px] text-muted">
-                {selectedTests.length
-                  ? Math.round((passedTests.length / selectedTests.length) * 100)
-                  : 0}
-                % pass rate
+                {executedCount ? `${Math.round((passedCount / executedCount) * 100)}% of reported cases` : 'No run result yet'}
               </div>
             </Card>
             <Card padded="sm">
               <div className="text-[11px] font-bold uppercase tracking-[0.12em] text-muted">
-                Regressions Caught
+                Failed Tests
               </div>
               <div className="mt-2 flex items-center gap-2 text-[28px] font-bold text-danger-ink">
                 <AlertCircle className="h-5 w-5 text-danger" />
-                {failedTests.length}
+                {failedCount}
               </div>
               <div className="mt-1 text-[12px] text-muted">
-                {flakyTests.length} flaky quarantined
+                {executionResult ? `${skippedCount} skipped by pytest` : 'No execution result yet'}
               </div>
             </Card>
             <Card padded="sm">
               <div className="text-[11px] font-bold uppercase tracking-[0.12em] text-muted">
-                Wall-Clock Time
+                Observed Run Time
               </div>
               <div className="mt-2 flex items-center gap-2 text-[28px] font-bold text-ink">
                 <Clock className="h-5 w-5 text-sage-deep" />
                 {totalDurationMin}m
               </div>
               <div className="mt-1 text-[12px] text-muted">
-                Saved {(changeset.fullSuiteMinutes - Number(totalDurationMin)).toFixed(1)}m vs full
+                {executionResult ? `pytest ${executionResult.status}` : 'Run selected files to measure duration'}
               </div>
             </Card>
           </div>
@@ -205,7 +234,7 @@ export function TestExecutionResultsPage({
           <Card padded="sm" className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="text-[11px] font-bold uppercase tracking-[0.12em] text-sage-deep">
-                Outcome by Suite
+                Pytest Outcome
               </div>
               <div className="flex items-center gap-3 text-[11px] text-muted">
                 <span className="inline-flex items-center gap-1.5">
@@ -248,7 +277,7 @@ export function TestExecutionResultsPage({
               ))}
               {suiteBreakdown.length === 0 && (
                 <div className="py-4 text-center text-[13px] text-muted">
-                  No tests selected for this run.
+                  {executionResult ? 'No pytest cases were reported.' : 'Run the selected local test files to show real outcomes.'}
                 </div>
               )}
             </div>
@@ -261,7 +290,8 @@ export function TestExecutionResultsPage({
         <Card padded="none" className="xl:col-span-6 overflow-hidden">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-mist px-5 py-4">
             <div className="flex flex-wrap items-center gap-2">
-              {(
+              {changeset.dataSource !== 'local_git' && (
+              (
                 [
                   { id: 'all', label: `All (${selectedTests.length})` },
                   { id: 'failed', label: `Failed (${failedTests.length})` },
@@ -281,15 +311,13 @@ export function TestExecutionResultsPage({
                 >
                   {tab.label}
                 </button>
-              ))}
+              )))}
             </div>
           </div>
 
           <div className="divide-y divide-line">
-            {filtered.map((test, idx) => {
+            {filtered.map((test) => {
               const isFocused = focusedTest?.id === test.id
-              const isPendingInRun =
-                isRunning && ((idx + 1) / Math.max(1, filtered.length)) * 100 > runProgressPct
               return (
                 <button
                   key={test.id}
@@ -313,7 +341,7 @@ export function TestExecutionResultsPage({
                       {test.lastDurationSec}s · {test.targetModule}
                     </div>
                   </div>
-                  <TestStatusBadge status={isPendingInRun ? 'running' : test.lastRunStatus} />
+                  {changeset.dataSource === 'local_git' ? <Chip variant="neutral">Candidate file</Chip> : <TestStatusBadge status={test.lastRunStatus} />}
                 </button>
               )
             })}
@@ -333,7 +361,7 @@ export function TestExecutionResultsPage({
                 <div className="space-y-1">
                   <div className="flex items-center gap-2">
                     <Chip>{focusedTest.id}</Chip>
-                    <TestStatusBadge status={focusedTest.lastRunStatus} />
+                    {changeset.dataSource === 'local_git' ? <Chip variant="neutral">Candidate file</Chip> : <TestStatusBadge status={focusedTest.lastRunStatus} />}
                   </div>
                   <h2 className="pt-1 text-[18px] font-bold text-ink">{focusedTest.name}</h2>
                   <div className="font-mono-code text-[12px] text-muted">
@@ -382,6 +410,16 @@ export function TestExecutionResultsPage({
                       {focusedTest.failureDiagnostic.stackTrace.join('\n')}
                     </pre>
                   </div>
+                </div>
+              ) : changeset.dataSource === 'local_git' ? (
+                <div className="rounded-[16px] border border-line bg-mist p-5 space-y-2">
+                  <div className="text-[12px] font-bold uppercase tracking-[0.12em] text-sage-deep">
+                    Candidate Evidence · Not an individual test result
+                  </div>
+                  <p className="text-[14px] leading-[22px] text-ink-soft">
+                    {focusedTest.filePath} was selected from repository analysis because of {focusedTest.reason.toLowerCase()} evidence. Pytest output above is the actual file-level run result; individual cases are not mapped back to this candidate row.
+                  </p>
+                  <p className="font-mono text-[12px] text-muted">Model score: {Math.round(focusedTest.confidence * 100)}%</p>
                 </div>
               ) : (
                 <div className="space-y-4">

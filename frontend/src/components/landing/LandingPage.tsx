@@ -331,13 +331,13 @@ export function LandingPage({ onAuth, onExploreDemo }: LandingPageProps) {
           {/* Section Header */}
           <div className="max-w-3xl">
             <div className="font-mono text-[11px] font-semibold text-[#A1A1AA] tracking-[0.1em] uppercase">
-              Product Showcase
+              Illustrative Product Preview
             </div>
             <h2 className="mt-3 text-[32px] sm:text-[40px] font-semibold text-[#FAFAFA] tracking-tight leading-[1.15]">
               Engineered for source-level clarity.
             </h2>
             <p className="mt-4 text-[16px] text-[#A1A1AA] leading-[26px]">
-              Inspect realistic previews of the core developer tools built directly into CodeSentra AI.
+              Illustrative interface examples only. The sample metrics below are not live repository analysis.
             </p>
           </div>
 

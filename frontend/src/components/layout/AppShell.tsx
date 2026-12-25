@@ -155,7 +155,7 @@ export function AppShell({
           id: 'test-results',
           label: 'Test Execution Results',
           icon: Terminal,
-          badge: isRunningTests ? 'RUN' : failedTestCount > 0 ? `${failedTestCount} FAIL` : 'PASS',
+          badge: isRunningTests ? 'RUN' : failedTestCount > 0 ? `${failedTestCount} FAIL` : 'READY',
           badgeTone: isRunningTests ? 'sage' : failedTestCount > 0 ? 'error' : 'neutral',
         },
         {
@@ -234,13 +234,15 @@ export function AppShell({
             Active
           </span>
         </div>
-        <div className="text-label-13 font-medium text-[#EDEDED]">CodeSentra AST-RTS v4.2</div>
+        <div className="text-label-13 font-medium text-[#EDEDED]">
+          {selectedChangeset.dataSource === 'local_git' ? 'Local Git Diff + Static Links + ML' : selectedChangeset.dataSource ? 'Repository Analysis' : 'No repository analyzed'}
+        </div>
         <div className="text-copy-13 leading-relaxed text-[#878787]">
           Target: <span className="font-mono text-[12px] text-[#A0A0A0]">{selectedChangeset.repo}</span>
         </div>
         <div className="flex items-center justify-between border-t border-[#1F1F1F] pt-2 text-label-12-mono text-[#878787]">
-          <span>Index State</span>
-          <span className="text-[#0071F6]">SYNCHRONIZED</span>
+          <span>Data Source</span>
+          <span className="text-[#0071F6]">{selectedChangeset.dataSource === 'local_git' ? 'LOCAL GIT' : selectedChangeset.dataSource ?? 'NONE'}</span>
         </div>
       </div>
     </div>

@@ -16,11 +16,8 @@ interface DependencyVisualizationPageProps {
 }
 
 const LAYER_META: Record<GraphLayer, { label: string; ringColor: string; badge: string }> = {
-  changed: { label: 'Modified Source', ringColor: '#4169E1', badge: '0-HOP EDIT' },
-  hop1: { label: '1-Hop Callers', ringColor: '#38BDF8', badge: '1-HOP' },
-  hop2: { label: '2-Hop Downstream', ringColor: '#818CF8', badge: '2-HOP' },
-  datastore: { label: 'State / Queue', ringColor: '#F59E0B', badge: 'DATASTORE' },
-  tests: { label: 'Selected Tests', ringColor: '#22A06B', badge: 'REGRESSION' },
+  changed: { label: 'Changed Files', ringColor: '#4169E1', badge: 'CHANGED' },
+  tests: { label: 'Candidate Test Files', ringColor: '#22A06B', badge: 'STATIC MATCH' },
 }
 
 const GRAPH = {
@@ -43,9 +40,6 @@ export function DependencyVisualizationPage({
   const [selectedNodeId, setSelectedNodeId] = useState(changeset.graphNodes[0]?.id ?? '')
   const [visibleLayers, setVisibleLayers] = useState<Record<GraphLayer, boolean>>({
     changed: true,
-    hop1: true,
-    hop2: true,
-    datastore: true,
     tests: true,
   })
   const [zoom, setZoom] = useState(1)
@@ -88,10 +82,10 @@ export function DependencyVisualizationPage({
   return (
     <div className="space-y-8">
       <SectionHeader
-        kicker={`AST + Runtime Call Graph · ${changeset.prNumber}`}
+        kicker={`Repository Evidence Graph · ${changeset.prNumber}`}
         title="Dependency"
         highlight="Visualization"
-        description="Explore interactive code-to-test blast radius topology across modified symbols, API boundaries, shared datastores, and selected regression suites."
+        description="Explore changed repository files and test files linked by static import or path evidence. This view shows only relationships found in the analyzed repository."
         actions={
           <SecondaryButton size="sm" onClick={() => onNavigate('test-selection')}>
             Open Test Selection <ArrowRight className="h-3.5 w-3.5" />
@@ -177,7 +171,7 @@ export function DependencyVisualizationPage({
           <div className="flex items-center justify-between border-b border-line bg-mist px-5 py-3.5">
             <div className="flex items-center gap-2 text-[12px] font-semibold uppercase tracking-[0.08em] text-muted">
               <Maximize2 className="h-3.5 w-3.5 text-sage-deep" />
-              Blast-Radius Topology · Click any node to inspect edges
+              Static File Links · Click any node to inspect evidence
             </div>
             <div className="text-[12px] text-muted font-normal">
               {visibleNodes.length} nodes · {visibleEdges.length} edges
@@ -232,10 +226,8 @@ export function DependencyVisualizationPage({
 
                 {/* Column Guides */}
                 {[
-                  { x: 110, label: 'MODIFIED' },
-                  { x: 345, label: '1-HOP CALLERS' },
-                  { x: 585, label: '2-HOP / STATE' },
-                  { x: 825, label: 'SELECTED TESTS' },
+                  { x: 110, label: 'CHANGED FILES' },
+                  { x: 825, label: 'CANDIDATE TEST FILES' },
                 ].map((col) => (
                   <text
                     key={col.label}
@@ -319,7 +311,7 @@ export function DependencyVisualizationPage({
                         fontWeight="700"
                         letterSpacing="1.2"
                       >
-                        {meta.badge} · RISK {node.riskScore}
+                        {meta.badge}
                       </text>
                       <text
                         x="14"
@@ -348,7 +340,7 @@ export function DependencyVisualizationPage({
               <div className="space-y-2 border-b border-line pb-4">
                 <div className="flex items-center justify-between gap-2">
                   <Chip>{LAYER_META[selectedNode.layer].label}</Chip>
-                  <RiskBadge
+                  {changeset.dataSource !== 'local_git' && <RiskBadge
                     level={
                       selectedNode.riskScore >= 80
                         ? 'critical'
@@ -359,7 +351,7 @@ export function DependencyVisualizationPage({
                             : 'low'
                     }
                     score={selectedNode.riskScore}
-                  />
+                  />}
                 </div>
                 <h2 className="pt-1 font-mono text-[18px] font-semibold text-ink break-words">
                   {selectedNode.label}
@@ -376,18 +368,22 @@ export function DependencyVisualizationPage({
               <div className="grid grid-cols-2 gap-3">
                 <div className="rounded-[12px] border border-line bg-mist p-3.5">
                   <div className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted">
-                    30d Churn
+                    {changeset.dataSource === 'local_git' ? (selectedNode.layer === 'changed' ? 'Changed lines' : 'Static match') : '30d Churn'}
                   </div>
                   <div className="mt-1 text-[20px] font-semibold text-ink">
-                    {selectedNode.churn} commits
+                    {changeset.dataSource === 'local_git'
+                      ? (selectedNode.layer === 'changed' ? `${selectedNode.churn} lines` : `${selectedNode.coveragePct}%`)
+                      : `${selectedNode.churn} commits`}
                   </div>
                 </div>
                 <div className="rounded-[12px] border border-line bg-mist p-3.5">
                   <div className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted">
-                    Branch Cov.
+                    {changeset.dataSource === 'local_git' ? 'Static links' : 'Branch Cov.'}
                   </div>
                   <div className="mt-1 text-[20px] font-semibold text-sage-deep">
-                    {selectedNode.coveragePct}%
+                    {changeset.dataSource === 'local_git'
+                      ? `${incomingEdges.length + outgoingEdges.length} files`
+                      : `${selectedNode.coveragePct}%`}
                   </div>
                 </div>
               </div>

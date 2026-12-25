@@ -34,7 +34,7 @@ export function AiRiskAssessmentPage({
   // Effective risk adjusts modestly as mitigations are checked off
   const uncompletedCount = changeset.mitigations.length - completedCount
   const adjustedRisk = Math.max(
-    12,
+    0,
     changeset.overallRiskScore -
       (changeset.mitigations.length - uncompletedCount) * 4 +
       0
@@ -55,7 +55,7 @@ export function AiRiskAssessmentPage({
         kicker={`Explainable ML Risk Scoring · ${changeset.prNumber}`}
         title="AI Risk"
         highlight="Assessment"
-        description="Quantify merge risk from complexity deltas, historical defect density, AST fan-out, and uncovered branch heuristics."
+        description="Show the commit-level defect-risk model output for this change. This score is an estimate, not a test result or a guarantee."
         actions={
           <>
             <SecondaryButton size="sm" onClick={() => onNavigate('test-selection')}>
@@ -111,7 +111,11 @@ export function AiRiskAssessmentPage({
             </div>
           </div>
 
-          <div className="w-full rounded-[14px] border border-line bg-mist p-4 text-left space-y-1.5">
+          {changeset.dataSource === 'local_git' ? (
+            <div className="w-full rounded-[14px] border border-line bg-mist p-4 text-left text-[12px] leading-relaxed text-muted">
+              The displayed score is the model output for this change. Review checklist items do not alter the model score.
+            </div>
+          ) : <div className="w-full rounded-[14px] border border-line bg-mist p-4 text-left space-y-1.5">
             <div className="flex items-center justify-between text-[12px]">
               <span className="text-muted font-normal">Mitigation Readiness</span>
               <span className="font-medium text-ink">
@@ -130,14 +134,14 @@ export function AiRiskAssessmentPage({
                 }}
               />
             </div>
-          </div>
+          </div>}
         </Card>
 
         <Card className="xl:col-span-8 space-y-5">
           <div className="flex items-center justify-between">
             <div>
               <div className="text-[11px] font-semibold uppercase tracking-[0.08em] text-sage-deep">
-                SHAP Feature Attribution
+                Model Information
               </div>
               <h2 className="mt-1 text-[20px] sm:text-[22px] font-semibold text-ink">
                 Risk Signal Breakdown
@@ -145,12 +149,16 @@ export function AiRiskAssessmentPage({
             </div>
             <Chip variant="neutral">
               <Cpu className="h-3.5 w-3.5" />
-              RiskNet-v4
+              {changeset.riskModel || 'No model metadata'}
             </Chip>
           </div>
 
           <div className="space-y-4">
-            {changeset.riskFactors.map((factor) => (
+            {changeset.riskFactors.length === 0 ? (
+              <p className="rounded-[14px] border border-line bg-mist p-4 text-[13px] leading-[20px] text-muted">
+                Feature-level attribution is not returned by this model. The overall score is shown without invented per-feature weights.
+              </p>
+            ) : changeset.riskFactors.map((factor) => (
               <div
                 key={factor.id}
                 className="rounded-[14px] border border-line bg-mist p-4 space-y-2.5"
@@ -190,7 +198,13 @@ export function AiRiskAssessmentPage({
 
       {/* Pre-Merge Mitigation Checklist + Risk Trajectory */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        <Card className="lg:col-span-7 space-y-5">
+        {changeset.dataSource === 'local_git' ? (
+          <Card className="lg:col-span-7 space-y-3">
+            <div className="text-[11px] font-semibold uppercase tracking-[0.08em] text-sage-deep">Review Guidance</div>
+            <h2 className="text-[20px] font-semibold text-ink">No model-generated mitigation list</h2>
+            <p className="text-[13px] leading-[20px] text-muted">The current backend returns a commit-level risk estimate without file-specific mitigation recommendations. Use the changed-file diff and run the selected tests as review evidence.</p>
+          </Card>
+        ) : <Card className="lg:col-span-7 space-y-5">
           <div className="flex items-center justify-between">
             <div>
               <div className="text-[11px] font-semibold uppercase tracking-[0.08em] text-sage-deep">
@@ -252,16 +266,16 @@ export function AiRiskAssessmentPage({
               )
             })}
           </div>
-        </Card>
+        </Card>}
 
         <Card className="lg:col-span-5 space-y-5">
           <div className="flex items-center justify-between">
             <div>
               <div className="text-[11px] font-semibold uppercase tracking-[0.08em] text-sage-deep">
-                Historical Context
+                Current Change
               </div>
               <h2 className="mt-1 text-[20px] sm:text-[22px] font-semibold text-ink">
-                File Risk &amp; Trajectory
+                Current Model Risk
               </h2>
             </div>
             <TrendingUp className="h-5 w-5 text-sage-deep" />
@@ -270,14 +284,13 @@ export function AiRiskAssessmentPage({
           {/* Risk trajectory (PeakChart) */}
           <div className="space-y-3">
             <p className="text-[13px] leading-[20px] text-muted font-normal">
-              Predicted risk index across consecutive repository PRs. The latest point tracks the
-              mitigations you resolve on the left.
+              Only the current analyzed change is available; historical repository risk data has not been collected.
             </p>
             <PeakChartPanel
               series={riskSeries}
               defaultPeriod="Recent PRs"
-              title="Predicted risk index"
-              updatedText="RiskNet-v4 · scored now"
+              title="Current change risk estimate"
+              updatedText={`${changeset.riskModel || 'Risk model'} · current change`}
               tone="clay"
               formatValue={(v) => `Risk ${Math.round(v)}`}
               maxWidth={420}
@@ -288,7 +301,7 @@ export function AiRiskAssessmentPage({
           <div className="space-y-2.5">
             <div className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.08em] text-muted">
               <FileWarning className="h-3.5 w-3.5 text-sage-deep" />
-              Modified File Risk Matrix
+              Changed Files · Diff Size
             </div>
             {changeset.diffFiles.map((file) => (
               <div
@@ -300,10 +313,10 @@ export function AiRiskAssessmentPage({
                     {file.path}
                   </div>
                   <div className="text-[11px] text-muted font-normal">
-                    +{file.additions} / -{file.deletions} lines · {file.symbols.length} symbols
+                  +{file.additions} / -{file.deletions} lines{file.symbols.length ? ` · ${file.symbols.length} symbols` : ''}
                   </div>
                 </div>
-                <RiskBadge level={file.riskLevel} score={file.riskScore} />
+                  <span className="font-mono text-[12px] text-muted">{file.status}</span>
               </div>
             ))}
           </div>

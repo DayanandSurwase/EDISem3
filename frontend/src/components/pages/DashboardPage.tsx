@@ -15,7 +15,8 @@ import {
   Zap,
 } from 'lucide-react'
 import type { ChangesetAnalysis, PageId, RegressionTestCase } from '../../types/analysis'
-import { buildRegressionsCaughtSeries, buildRuntimeSavedSeries } from '../../data/chartSeries'
+import type { LocalTestRunResult } from '../../services/localGit'
+import { buildChangedFilesSeries, buildTestCandidatesSeries } from '../../data/chartSeries'
 import { PeakChartPanel } from '../charts/PeakChartPanel'
 import { Card, Chip, PrimaryButton, RiskBadge, SecondaryButton } from '../ui/Primitives'
 
@@ -26,6 +27,7 @@ interface DashboardPageProps {
   onSelectChangeset: (id: string) => void
   onNavigate: (page: PageId) => void
   onRunSelectedTests: () => void
+  executionResult: LocalTestRunResult | null
 }
 
 export function DashboardPage({
@@ -35,29 +37,24 @@ export function DashboardPage({
   onSelectChangeset,
   onNavigate,
   onRunSelectedTests,
+  executionResult,
 }: DashboardPageProps) {
-  const selectedDurationSec = selectedTests.reduce((acc, t) => acc + t.estimatedSec, 0)
-  const selectedDurationMin = Math.max(0.4, selectedDurationSec / 60)
-  const timeSavedPct = Math.round(
-    ((changeset.fullSuiteMinutes - selectedDurationMin) / changeset.fullSuiteMinutes) * 100
-  )
+  const selectedDurationSec = executionResult?.durationSeconds ?? selectedTests.reduce((acc, t) => acc + t.estimatedSec, 0)
+  const selectedDurationMin = selectedDurationSec / 60
   const reductionPct = Math.round(
-    ((changeset.totalRepoTests - selectedTests.length) / changeset.totalRepoTests) * 100
+    changeset.totalRepoTests > 0 ? ((changeset.totalRepoTests - selectedTests.length) / changeset.totalRepoTests) * 100 : 0
   )
 
-  const failedCount = selectedTests.filter((t) => t.lastRunStatus === 'failed').length
+  const failedCount = executionResult?.counts.failed ?? selectedTests.filter((t) => t.lastRunStatus === 'failed').length
 
-  const runtimeSeries = useMemo(
-    () => buildRuntimeSavedSeries(timeSavedPct, changeset.prNumber),
-    [timeSavedPct, changeset.prNumber]
-  )
-  const caughtSeries = useMemo(() => buildRegressionsCaughtSeries(failedCount), [failedCount])
+  const runtimeSeries = useMemo(() => buildChangedFilesSeries(changeset), [changeset])
+  const caughtSeries = useMemo(() => buildTestCandidatesSeries(changeset), [changeset])
 
   const pulseRows = [
-    { label: 'Selection precision', value: '94.2%', delta: '+1.8 pts', up: true },
-    { label: 'Escaped defects · 30d', value: '2', delta: '−3 vs prior', up: false },
-    { label: 'Median selection latency', value: '1.4s', delta: '−0.3s', up: false },
-    { label: 'Flaky suites quarantined', value: '3', delta: 'stable', up: null },
+    { label: 'Changed files', value: String(changeset.diffFiles.length), delta: changeset.commitSha, up: null },
+    { label: 'Candidate test files', value: String(changeset.tests.length), delta: 'static + model ranking', up: null },
+    { label: 'Changed lines', value: String(changeset.diffFiles.reduce((sum, file) => sum + file.additions + file.deletions, 0)), delta: 'additions + deletions', up: null },
+    { label: 'Failed latest run', value: executionResult ? String(failedCount) : '—', delta: executionResult?.status ?? 'run tests to record', up: null },
   ]
 
   return (
@@ -69,7 +66,7 @@ export function DashboardPage({
             <div className="flex flex-wrap items-center gap-3">
               <Chip>
                 <Sparkles className="h-3.5 w-3.5" />
-                AI Impact Engine · {changeset.prNumber}
+                {changeset.dataSource === 'local_git' ? 'Repository Analysis' : 'Change Analysis'} · {changeset.prNumber}
               </Chip>
               <span className="font-mono text-[13px] text-muted font-normal">
                 {changeset.branch} → {changeset.baseBranch} ({changeset.commitSha})
@@ -88,7 +85,7 @@ export function DashboardPage({
             <div className="rounded-[16px] border border-line bg-paper p-5 shadow-[inset_3px_0_0_#4169E1]">
               <div className="flex items-center justify-between gap-3 mb-2">
                 <span className="text-[11px] font-semibold uppercase tracking-[0.08em] text-sage-deep">
-                  AI Change Synthesis
+                  Analysis Summary
                 </span>
                 <span className="text-[12px] text-muted font-normal">
                   Author: <strong className="text-ink-soft font-medium">{changeset.author}</strong> ·{' '}
@@ -116,7 +113,7 @@ export function DashboardPage({
           <div className="space-y-5">
             <div className="flex items-center justify-between">
               <span className="text-[12px] font-semibold uppercase tracking-[0.08em] text-muted">
-                Regression Compression
+                Change Impact Summary
               </span>
               <RiskBadge level={changeset.overallRiskLevel} score={changeset.overallRiskScore} />
             </div>
@@ -124,17 +121,17 @@ export function DashboardPage({
             <div className="flex items-baseline justify-between gap-4 border-b border-line pb-5">
               <div>
                 <div className="text-[40px] font-bold tracking-tight text-ink leading-none">
-                  {timeSavedPct}%
+                  {changeset.diffFiles.length}
                 </div>
                 <div className="mt-2 text-[13px] sm:text-[14px] text-muted font-normal">
-                  CI pipeline runtime saved vs. full suite
+                  changed files in this analysis
                 </div>
               </div>
               <div className="text-right">
                 <div className="text-[24px] font-semibold text-sage-deep">
-                  {changeset.predictedDefectCapturePct}%
+                  {changeset.dataSource === 'local_git' ? `${changeset.overallRiskScore}/100` : `${changeset.predictedDefectCapturePct}%`}
                 </div>
-                <div className="text-[12px] text-muted font-normal">Predicted defect capture</div>
+                <div className="text-[12px] text-muted font-normal">{changeset.dataSource === 'local_git' ? 'Commit risk estimate' : 'Predicted defect capture'}</div>
               </div>
             </div>
 
@@ -144,7 +141,7 @@ export function DashboardPage({
                 <div className="flex justify-between text-[13px] mb-1.5">
                   <span className="text-muted font-normal">Full Regression Baseline</span>
                   <span className="font-mono text-[12.5px] text-ink-soft font-normal">
-                    {changeset.totalRepoTests.toLocaleString()} tests · {changeset.fullSuiteMinutes}m
+                    {changeset.totalRepoTests.toLocaleString()} discovered test files
                   </span>
                 </div>
                 <div className="h-2.5 w-full rounded-full bg-well border border-line overflow-hidden">
@@ -153,16 +150,16 @@ export function DashboardPage({
               </div>
               <div>
                 <div className="flex justify-between text-[13px] mb-1.5">
-                  <span className="text-ink font-medium">AI-Selected Targeted Suite</span>
+                  <span className="text-ink font-medium">Selected Candidate Suite</span>
                   <span className="font-mono text-[12.5px] text-sage-deep font-medium">
-                    {selectedTests.length} tests · {selectedDurationMin.toFixed(1)}m
+                    {selectedTests.length} candidate files · {executionResult ? `${selectedDurationMin.toFixed(2)}m observed` : selectedDurationMin > 0 ? `${selectedDurationMin.toFixed(2)}m estimated` : 'runtime measured after execution'}
                   </span>
                 </div>
                 <div className="h-2.5 w-full rounded-full bg-well border border-line overflow-hidden">
                   <div
                     className="h-full rounded-full bg-sage"
                     style={{
-                      width: `${Math.max(8, Math.round((selectedDurationMin / changeset.fullSuiteMinutes) * 100))}%`,
+                      width: `${changeset.totalRepoTests ? Math.max(8, Math.round((selectedTests.length / changeset.totalRepoTests) * 100)) : 0}%`,
                     }}
                   />
                 </div>
@@ -182,8 +179,8 @@ export function DashboardPage({
                 page: 'dependency-graph' as PageId,
               },
               {
-                label: 'Explainable AI Risk Breakdown',
-                meta: `${changeset.riskFactors.length} weighted signals`,
+              label: 'Model Risk Estimate',
+                meta: changeset.dataSource === 'local_git' ? 'feature attribution unavailable' : `${changeset.riskFactors.length} weighted signals`,
                 page: 'ai-risk' as PageId,
               },
               {
@@ -216,23 +213,26 @@ export function DashboardPage({
         <Card padded="sm" className="space-y-3">
           <div className="flex items-center justify-between">
             <span className="text-[12px] font-semibold uppercase tracking-[0.08em] text-muted">
-              Impacted Symbols
+              {changeset.dataSource === 'local_git' ? 'Changed Source Files' : 'Impacted Symbols'}
             </span>
             <Layers className="h-4 w-4 text-sage-deep" />
           </div>
           <div className="text-[28px] sm:text-[32px] font-bold text-ink leading-none">
-            {changeset.impactedEntities.length}
+            {changeset.dataSource === 'local_git'
+              ? changeset.graphNodes.filter((node) => node.layer === 'changed').length
+              : changeset.impactedEntities.length}
           </div>
           <div className="text-[13px] text-muted font-normal">
-            Across {new Set(changeset.impactedEntities.map((e) => e.module)).size} modules (0–2 hop
-            AST)
+            {changeset.dataSource === 'local_git'
+              ? `${new Set(changeset.graphNodes.filter((node) => node.layer === 'changed').map((node) => node.filePath?.split('/').slice(0, -1).join('/') || '.')).size} changed module paths`
+              : `Across ${new Set(changeset.impactedEntities.map((e) => e.module)).size} modules`}
           </div>
         </Card>
 
         <Card padded="sm" className="space-y-3">
           <div className="flex items-center justify-between">
             <span className="text-[12px] font-semibold uppercase tracking-[0.08em] text-muted">
-              Predicted Risk
+              {changeset.dataSource === 'local_git' ? 'Model Risk Estimate' : 'Predicted Risk'}
             </span>
             <ShieldAlert
               className={`h-4 w-4 ${
@@ -247,7 +247,9 @@ export function DashboardPage({
             <span className="text-[14px] text-muted font-normal">/ 100</span>
           </div>
           <div className="text-[13px] text-muted font-normal">
-            {changeset.mitigations.filter((m) => !m.completed).length} open AI mitigations
+            {changeset.dataSource === 'local_git'
+              ? 'Commit-level model output; no mitigation list returned'
+              : `${changeset.mitigations.filter((m) => !m.completed).length} open AI mitigations`}
           </div>
         </Card>
 
@@ -267,13 +269,17 @@ export function DashboardPage({
             </span>
           </div>
           <div className="text-[13px] text-muted font-normal">
-            {failedCount > 0 ? (
+            {executionResult && failedCount > 0 ? (
               <span className="text-danger-ink font-medium">
                 {failedCount} failing regression signal detected
               </span>
+            ) : executionResult ? (
+              <span className="inline-flex items-center gap-1 text-ink-soft">
+                <CheckCircle2 className="h-3.5 w-3.5 text-sage-deep" /> {executionResult.counts.passed} passed · {executionResult.counts.skipped} skipped in latest run
+              </span>
             ) : (
               <span className="inline-flex items-center gap-1 text-ink-soft">
-                <CheckCircle2 className="h-3.5 w-3.5 text-sage-deep" /> All selected suites green
+                <CheckCircle2 className="h-3.5 w-3.5 text-sage-deep" /> {selectedTests.length} candidate files selected; run tests to get results
               </span>
             )}
           </div>
@@ -282,15 +288,15 @@ export function DashboardPage({
         <Card padded="sm" className="space-y-3">
           <div className="flex items-center justify-between">
             <span className="text-[12px] font-semibold uppercase tracking-[0.08em] text-muted">
-              Estimated Duration
+              Observed Test Duration
             </span>
             <Clock className="h-4 w-4 text-sage-deep" />
           </div>
           <div className="text-[28px] sm:text-[32px] font-bold text-ink leading-none">
-            {selectedDurationMin.toFixed(1)}m
+            {executionResult ? `${selectedDurationMin.toFixed(2)}m` : selectedDurationMin ? `${selectedDurationMin.toFixed(2)}m` : '—'}
           </div>
           <div className="text-[13px] text-muted font-normal">
-            Down from {changeset.fullSuiteMinutes}m full suite
+            {executionResult ? `Latest pytest run · ${executionResult.summary}` : 'Duration is shown after a real local test run'}
           </div>
         </Card>
       </section>
@@ -300,21 +306,20 @@ export function DashboardPage({
         <div>
           <PeakChartPanel
             series={runtimeSeries}
-            defaultPeriod="Weekly"
-            title="CI runtime saved"
-            valueSuffix="%"
-            updatedText={`Synced · ${changeset.commitSha}`}
+            defaultPeriod="Current change"
+            title="Changed files"
+            updatedText={`Analyzed · ${changeset.commitSha}`}
             tone="sage"
           />
         </div>
         <div>
           <PeakChartPanel
             series={caughtSeries}
-            defaultPeriod="Monthly"
-            title="Regressions intercepted"
-            updatedText="Live · CI telemetry"
+            defaultPeriod="Analyzed change"
+            title="Candidate test files"
+            updatedText="Repository analysis"
             tone="moss"
-            formatValue={(v) => `${Math.round(v)} caught`}
+            formatValue={(v) => `${Math.round(v)} candidates`}
           />
         </div>
 
@@ -324,11 +329,10 @@ export function DashboardPage({
               Delivery Pulse
             </div>
             <h2 className="text-[20px] sm:text-[22px] font-semibold leading-[1.3] text-ink">
-              Selection is getting sharper every sprint.
+              Current repository snapshot
             </h2>
             <p className="text-[14px] leading-[22px] text-muted font-normal">
-              Hover either chart to read individual days, or switch the period from the pill in its
-              top-right corner. Both lines update with the active changeset.
+              Charts summarize the selected Git comparison and its candidate test files. They do not represent historical CI activity.
             </p>
           </div>
 
@@ -365,10 +369,10 @@ export function DashboardPage({
           <div className="flex items-center justify-between gap-4">
             <div>
               <div className="text-[11px] font-semibold uppercase tracking-[0.08em] text-sage-deep">
-                Blast Radius Breakdown
+                {changeset.dataSource === 'local_git' ? 'Repository Evidence' : 'Blast Radius Breakdown'}
               </div>
               <h2 className="mt-1 text-[20px] sm:text-[22px] font-semibold text-ink">
-                Highest-Impact Entities
+                {changeset.dataSource === 'local_git' ? 'Changed Files and Test Matches' : 'Highest-Impact Entities'}
               </h2>
             </div>
             <SecondaryButton size="sm" onClick={() => onNavigate('impact-analysis')}>
@@ -390,16 +394,21 @@ export function DashboardPage({
                       {entity.name}
                     </span>
                     <span className="rounded-full border border-line bg-paper px-2 py-0.5 text-[10px] font-semibold uppercase tracking-[0.08em] text-muted">
-                      {entity.hopDistance === 0 ? 'DIRECT' : `${entity.hopDistance}-HOP`}
+                      {changeset.dataSource === 'local_git'
+                        ? entity.hopDistance === 0 ? 'CHANGED' : 'STATIC MATCH'
+                        : entity.hopDistance === 0 ? 'DIRECT' : `${entity.hopDistance}-HOP`}
                     </span>
                   </div>
-                  <RiskBadge level={entity.severity} />
+                  {changeset.dataSource !== 'local_git' && <RiskBadge level={entity.severity} />}
                 </div>
                 <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[12px] text-muted font-normal">
                   <span className="font-mono text-[12px] truncate">{entity.filePath}</span>
                   <span className="text-ink-soft">
-                    {Math.round(entity.confidence * 100)}% confidence · {entity.coveredByTests.length}{' '}
-                    tests
+                    {changeset.dataSource === 'local_git'
+                      ? entity.hopDistance === 0
+                        ? `${changeset.tests.filter((test) => test.linkedEntities.includes(entity.filePath)).length} linked candidate test files`
+                        : `${Math.round(entity.confidence * 100)}% model score · ${Math.max(0, entity.callPath.length - 1)} changed file links`
+                      : `${Math.round(entity.confidence * 100)}% confidence · ${entity.coveredByTests.length} tests`}
                   </span>
                 </div>
               </div>
@@ -415,7 +424,7 @@ export function DashboardPage({
                 Changeset Queue
               </div>
               <h2 className="mt-1 text-[20px] sm:text-[22px] font-semibold text-ink">
-                Recent Analyzed PRs
+                {changeset.dataSource === 'local_git' ? 'Recent Repository Analyses' : 'Recent Analyzed PRs'}
               </h2>
             </div>
             <SecondaryButton size="sm" onClick={() => onNavigate('reports')}>

@@ -28,16 +28,24 @@ import type {
   GitHubCommit,
   GitHubRepository,
   LocalProjectUploadState,
+  LocalGitAnalysis,
   ProjectRecord,
 } from '../../types/project'
 import {
+  analyzeGitHubRepository,
+  disconnectGitHubOAuth,
+  fetchBackendGitHubBranches,
+  fetchBackendGitHubRepos,
   fetchPublicRepository,
   fetchRepositoryBranches,
   fetchRepositoryCommits,
   fetchUserRepositories,
+  getGitHubOAuthStatus,
   parseGitHubUrl,
+  startGitHubOAuth,
 } from '../../services/githubService'
-import { isSupabaseConfigured, saveProjectRecord, uploadProjectArchive } from '../../lib/supabase'
+import { saveProjectRecord, uploadProjectArchive } from '../../services/backendStore'
+import { analyzeLocalRepository, registerLocalRepository } from '../../services/localGit'
 import { Card, Chip, PrimaryButton, SecondaryButton, SectionHeader } from '../ui/Primitives'
 
 function GithubIcon({ className = 'w-4 h-4' }: { className?: string }) {
@@ -55,7 +63,7 @@ interface ImportProjectPageProps {
   onProjectImported: (project: ProjectRecord) => void
 }
 
-type ImportTab = 'github_connect' | 'github_url' | 'local_upload'
+type ImportTab = 'github_connect' | 'github_url' | 'local_upload' | 'local_git'
 
 export function ImportProjectPage({ user, onNavigate, onProjectImported }: ImportProjectPageProps) {
   const [activeTab, setActiveTab] = useState<ImportTab>('github_url')
@@ -67,6 +75,7 @@ export function ImportProjectPage({ user, onNavigate, onProjectImported }: Impor
   // TAB 1: GitHub Connect State
   // --------------------------------------------------------------------------
   const [githubToken, setGithubToken] = useState(() => localStorage.getItem('s7.github_token') || '')
+  const [oauthLogin, setOauthLogin] = useState<string | null>(null)
   const [isConnected, setIsConnected] = useState(Boolean(githubToken))
   const [userRepos, setUserRepos] = useState<GitHubRepository[]>([])
   const [repoSearchQuery, setRepoSearchQuery] = useState('')
@@ -102,17 +111,63 @@ export function ImportProjectPage({ user, onNavigate, onProjectImported }: Impor
   const [localProjectName, setLocalProjectName] = useState('')
   const [localProjectLang, setLocalProjectLang] = useState('TypeScript')
   const [uploadError, setUploadError] = useState<string | null>(null)
+  const [localRepositoryPath, setLocalRepositoryPath] = useState('')
+  const [localBaseRef, setLocalBaseRef] = useState('HEAD~1')
+  const [localTargetRef, setLocalTargetRef] = useState('WORKTREE')
+  const [localGitError, setLocalGitError] = useState<string | null>(null)
+  const [localGitAnalysis, setLocalGitAnalysis] = useState<LocalGitAnalysis | null>(null)
 
-  // Load user repos if token is present
+  // Check backend OAuth status or local PAT on mount
   useEffect(() => {
-    if (githubToken && isConnected) {
-      loadUserRepositories(githubToken)
+    let active = true
+    const init = async () => {
+      try {
+        const status = await getGitHubOAuthStatus()
+        if (!active) return
+        if (status.connected) {
+          setOauthLogin(status.login || 'GitHub User')
+          setIsConnected(true)
+          if (window.location.search.includes('github_connected=1')) {
+            setActiveTab('github_connect')
+          }
+          setIsLoadingRepos(true)
+          try {
+            const repos = await fetchBackendGitHubRepos()
+            if (active) setUserRepos(repos)
+          } catch (err: any) {
+            if (active) setConnectError(err?.message || 'Failed to load GitHub repositories.')
+          } finally {
+            if (active) setIsLoadingRepos(false)
+          }
+          return
+        }
+      } catch {
+        // Backend offline or unauthenticated; fall back to PAT state
+      }
+      if (active && githubToken && isConnected) {
+        loadUserRepositories(githubToken)
+      }
     }
-  }, [isConnected])
+    init()
+    return () => {
+      active = false
+    }
+  }, [])
 
   const loadUserRepositories = async (token: string) => {
     setIsLoadingRepos(true)
     setConnectError(null)
+    if (oauthLogin) {
+      try {
+        const repos = await fetchBackendGitHubRepos()
+        setUserRepos(repos)
+      } catch (err: any) {
+        setConnectError(err?.message || 'Failed to load GitHub repositories.')
+      } finally {
+        setIsLoadingRepos(false)
+      }
+      return
+    }
     const result = await fetchUserRepositories(token)
     setIsLoadingRepos(false)
     if (result.success && result.data) {
@@ -122,9 +177,18 @@ export function ImportProjectPage({ user, onNavigate, onProjectImported }: Impor
     }
   }
 
+  const handleStartOAuth = async () => {
+    setConnectError(null)
+    try {
+      await startGitHubOAuth()
+    } catch (err: any) {
+      setConnectError(err?.message || 'Could not start GitHub OAuth flow.')
+    }
+  }
+
   const handleConnectToken = async () => {
     if (!githubToken.trim()) {
-      setConnectError('Please enter a GitHub personal access token or configure OAuth.')
+      setConnectError('Please enter a GitHub personal access token or sign in with GitHub OAuth.')
       return
     }
     localStorage.setItem('s7.github_token', githubToken.trim())
@@ -132,8 +196,12 @@ export function ImportProjectPage({ user, onNavigate, onProjectImported }: Impor
     await loadUserRepositories(githubToken.trim())
   }
 
-  const handleDisconnectGitHub = () => {
+  const handleDisconnectGitHub = async () => {
     localStorage.removeItem('s7.github_token')
+    if (oauthLogin) {
+      await disconnectGitHubOAuth().catch(() => {})
+    }
+    setOauthLogin(null)
     setGithubToken('')
     setIsConnected(false)
     setUserRepos([])
@@ -145,6 +213,17 @@ export function ImportProjectPage({ user, onNavigate, onProjectImported }: Impor
     setSelectedRepo(repo)
     setConnectBaseBranch(repo.defaultBranch || 'main')
     setConnectTargetBranch('')
+    if (oauthLogin) {
+      try {
+        const branches = await fetchBackendGitHubBranches(repo.owner.login, repo.name)
+        setConnectBranches(branches)
+        const other = branches.find((b) => b.name !== repo.defaultBranch)
+        if (other) setConnectTargetBranch(other.name)
+      } catch (err: any) {
+        setConnectError(err?.message || 'Failed to fetch repository branches.')
+      }
+      return
+    }
     const branchRes = await fetchRepositoryBranches(repo.owner.login, repo.name, githubToken)
     if (branchRes.success && branchRes.data) {
       setConnectBranches(branchRes.data)
@@ -192,13 +271,27 @@ export function ImportProjectPage({ user, onNavigate, onProjectImported }: Impor
     }
   }
 
-  // Handle Tab 1 Import Submission
+  // Handle Tab 1 Import Submission (runs real backend clone + git diff + ML predictions)
   const handleSubmitConnectImport = async () => {
     if (!selectedRepo) return
     setIsSubmitting(true)
     setGeneralError(null)
 
     const targetBranch = connectTargetBranch || selectedRepo.defaultBranch
+    let analysis: any = undefined
+    try {
+      analysis = await analyzeGitHubRepository(
+        selectedRepo.owner.login,
+        selectedRepo.name,
+        connectBaseBranch,
+        targetBranch
+      )
+    } catch (err: any) {
+      setIsSubmitting(false)
+      setGeneralError(err?.message || 'Failed to analyze GitHub repository.')
+      return
+    }
+
     const result = await saveProjectRecord({
       userId: user.email || 'guest',
       name: selectedRepo.name,
@@ -210,12 +303,13 @@ export function ImportProjectPage({ user, onNavigate, onProjectImported }: Impor
       targetRef: targetBranch,
       language: selectedRepo.language || 'TypeScript',
       status: 'ready',
-      filesCount: Math.max(12, Math.round(selectedRepo.sizeKb / 18)),
+      filesCount: analysis?.changedFilesCount ?? Math.max(12, Math.round(selectedRepo.sizeKb / 18)),
       metadata: {
         githubOwner: selectedRepo.owner.login,
         githubRepo: selectedRepo.name,
         stars: selectedRepo.stargazersCount,
-        commitSha: connectBranches.find((b) => b.name === targetBranch)?.commitSha,
+        commitSha: analysis?.resolvedTarget?.slice(0, 7) || connectBranches.find((b) => b.name === targetBranch)?.commitSha,
+        analysis,
       },
     })
 
@@ -228,11 +322,26 @@ export function ImportProjectPage({ user, onNavigate, onProjectImported }: Impor
     }
   }
 
-  // Handle Tab 2 Import Submission
+  // Handle Tab 2 Import Submission (runs real backend clone + git diff + ML predictions)
   const handleSubmitUrlImport = async () => {
     if (!urlRepoData) return
     setIsSubmitting(true)
     setGeneralError(null)
+
+    const targetRef = urlTargetRef || urlBaseRef
+    let analysis: any = undefined
+    try {
+      analysis = await analyzeGitHubRepository(
+        urlRepoData.owner.login,
+        urlRepoData.name,
+        urlBaseRef,
+        targetRef
+      )
+    } catch (err: any) {
+      setIsSubmitting(false)
+      setGeneralError(err?.message || 'Failed to analyze GitHub repository.')
+      return
+    }
 
     const result = await saveProjectRecord({
       userId: user.email || 'guest',
@@ -242,15 +351,16 @@ export function ImportProjectPage({ user, onNavigate, onProjectImported }: Impor
       repoUrl: urlRepoData.htmlUrl,
       defaultBranch: urlRepoData.defaultBranch,
       baseRef: urlBaseRef,
-      targetRef: urlTargetRef || urlBaseRef,
+      targetRef,
       language: urlRepoData.language || 'TypeScript',
       status: 'ready',
-      filesCount: Math.max(15, Math.round(urlRepoData.sizeKb / 22)),
+      filesCount: analysis?.changedFilesCount ?? Math.max(15, Math.round(urlRepoData.sizeKb / 22)),
       metadata: {
         githubOwner: urlRepoData.owner.login,
         githubRepo: urlRepoData.name,
         stars: urlRepoData.stargazersCount,
-        commitSha: urlBranches.find((b) => b.name === urlTargetRef)?.commitSha || urlCommits[0]?.sha,
+        commitSha: analysis?.resolvedTarget?.slice(0, 7) || urlBranches.find((b) => b.name === urlTargetRef)?.commitSha || urlCommits[0]?.sha,
+        analysis,
       },
     })
 
@@ -336,13 +446,18 @@ export function ImportProjectPage({ user, onNavigate, onProjectImported }: Impor
 
     const tempProjId = `proj_${Date.now()}`
 
-    // Upload baseline archive to Supabase Storage (with fallback)
+    // Upload baseline archive to the backend archive store.
     const uploadRes = await uploadProjectArchive(
       uploadState.baselineFile,
       user.email || 'guest',
       tempProjId,
       'baseline'
     )
+    if (!uploadRes.success) {
+      setIsSubmitting(false)
+      setUploadError(uploadRes.error || 'Failed to upload the baseline archive.')
+      return
+    }
 
     let targetUploadPath = ''
     if (uploadState.targetFile) {
@@ -352,6 +467,11 @@ export function ImportProjectPage({ user, onNavigate, onProjectImported }: Impor
         tempProjId,
         'target'
       )
+      if (!targetRes.success) {
+        setIsSubmitting(false)
+        setUploadError(targetRes.error || 'Failed to upload the target archive.')
+        return
+      }
       targetUploadPath = targetRes.path || ''
     }
 
@@ -371,6 +491,7 @@ export function ImportProjectPage({ user, onNavigate, onProjectImported }: Impor
       metadata: {
         baselineArchiveName: uploadState.baselineFile.name,
         targetArchiveName: uploadState.targetFile?.name,
+        targetStoragePath: targetUploadPath || undefined,
         archiveSizeBytes: uploadState.baselineFile.size + (uploadState.targetFile?.size || 0),
       },
     })
@@ -384,10 +505,45 @@ export function ImportProjectPage({ user, onNavigate, onProjectImported }: Impor
     }
   }
 
+  const handleLocalGitSubmit = async () => {
+    if (!localRepositoryPath.trim()) {
+      setLocalGitError('Enter the absolute path to a local Git repository.')
+      return
+    }
+    setIsSubmitting(true)
+    setLocalGitError(null)
+    setLocalGitAnalysis(null)
+    try {
+      const project = await registerLocalRepository({
+        repositoryPath: localRepositoryPath.trim(),
+        baseRef: localBaseRef.trim() || undefined,
+        targetRef: localTargetRef.trim() || 'WORKTREE',
+      })
+      const analysis = await analyzeLocalRepository(project.id, {
+        baseRef: localBaseRef.trim() || undefined,
+        targetRef: localTargetRef.trim() || 'WORKTREE',
+      })
+      const analyzedProject = {
+        ...project,
+        metadata: { ...project.metadata, analysis },
+      }
+      setSuccessProject(analyzedProject)
+      setLocalGitAnalysis(analysis)
+      onProjectImported(analyzedProject)
+    } catch (error) {
+      setLocalGitError(error instanceof Error ? error.message : 'Could not register this local Git repository.')
+    } finally {
+      setIsSubmitting(false)
+    }
+  }
+
   // Filter accessible repos in Tab 1
   const filteredUserRepos = userRepos.filter((r) =>
     r.fullName.toLowerCase().includes(repoSearchQuery.toLowerCase()) ||
     (r.language && r.language.toLowerCase().includes(repoSearchQuery.toLowerCase()))
+  )
+  const localModelScores = new Map(
+    localGitAnalysis?.mlPredictions?.predictions.map((prediction) => [prediction.test_id, prediction.score]) ?? []
   )
 
   return (
@@ -410,22 +566,20 @@ export function ImportProjectPage({ user, onNavigate, onProjectImported }: Impor
       <div className="rounded-[8px] border border-[#2E2E2E] bg-[#000000] p-4 flex flex-wrap items-center justify-between gap-4 text-[13px]">
         <div className="flex items-center gap-3">
           <div
-            className={`h-2.5 w-2.5 rounded-full ${
-              isSupabaseConfigured() ? 'bg-[#22A06B]' : 'bg-[#D97706]'
-            }`}
+            className={`h-2.5 w-2.5 rounded-full ${user.accessToken ? 'bg-[#22A06B]' : 'bg-[#F5A623]'}`}
           />
           <div>
-            <span className="font-semibold text-[#EDEDED]">Supabase Integration: </span>
+            <span className="font-semibold text-[#EDEDED]">{user.accessToken ? 'Backend API: ' : 'Demo storage: '}</span>
             <span className="text-[#878787]">
-              {isSupabaseConfigured()
-                ? 'Connected to PostgreSQL & Storage Buckets (RLS Active)'
-                : 'Local Secure State Active (Configure VITE_SUPABASE_* in .env to connect cloud instance)'}
+              {user.accessToken
+                ? 'Connected to the CodeSentra API with SQLite and private archive storage'
+                : 'Project records stay in this browser until you sign in with an account'}
             </span>
           </div>
         </div>
         <div className="flex items-center gap-2 font-mono text-[11px] text-[#878787]">
           <span>Storage: </span>
-          <span className="text-[#38BDF8]">project-archives</span>
+          <span className="text-[#38BDF8]">private local archive storage</span>
         </div>
       </div>
 
@@ -446,10 +600,10 @@ export function ImportProjectPage({ user, onNavigate, onProjectImported }: Impor
             <div className="space-y-1">
               <div className="flex items-center gap-2.5">
                 <h2 className="text-heading-20 font-semibold text-[#EDEDED]">{successProject.name}</h2>
-                <Chip variant="success">Import Ready</Chip>
+                <Chip variant="success">{successProject.sourceType === 'local_git' ? 'Local tracking ready' : 'Import Ready'}</Chip>
               </div>
               <p className="text-copy-14 text-[#878787]">
-                {successProject.description || 'Project successfully imported and indexed for AST regression analysis.'}
+                {successProject.description || 'Project registered. Repository analysis is available from the local Git workspace.'}
               </p>
             </div>
           </div>
@@ -473,8 +627,69 @@ export function ImportProjectPage({ user, onNavigate, onProjectImported }: Impor
             </div>
           </div>
 
+          {successProject.sourceType === 'local_git' && (
+            <div className="space-y-4 rounded-[6px] border border-[#1F1F1F] bg-[#080808] p-4">
+              <div>
+                <h3 className="text-[14px] font-semibold text-[#EDEDED]">Local change analysis</h3>
+                <p className="mt-1 text-[12px] text-[#878787]">
+                  Static file matching plus ML ranking. Test files execute only after you choose Run Selected Tests.
+                </p>
+              </div>
+              {localGitError && (
+                <div className="rounded-[6px] border border-[#DC5555]/30 bg-[#DC5555]/10 p-3 text-[12px] text-[#DC5555]">
+                  {localGitError}
+                </div>
+              )}
+              {localGitAnalysis && (
+                <>
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+                    {[
+                      ['Changed files', localGitAnalysis.summary.changedFiles],
+                      ['Source files', localGitAnalysis.summary.changedSourceFiles],
+                      ['Lines added', localGitAnalysis.summary.linesAdded],
+                      ['Lines removed', localGitAnalysis.summary.linesDeleted],
+                      ['Test matches', localGitAnalysis.summary.impactedTestFiles],
+                    ].map(([label, value]) => (
+                      <div key={label} className="rounded-[5px] border border-[#222] bg-[#050505] p-3">
+                        <div className="text-[10px] uppercase text-[#777]">{label}</div>
+                        <div className="mt-1 font-mono text-[16px] text-[#EDEDED]">{value}</div>
+                      </div>
+                    ))}
+                  </div>
+                  {localGitAnalysis.defectRisk && (
+                    <div className="flex flex-wrap items-center gap-3 rounded-[5px] border border-[#222] bg-[#050505] p-3 text-[12px]">
+                      <span className="text-[#878787]">Commit-risk estimate</span>
+                      <strong className="font-mono text-[#EDEDED]">{Math.round(localGitAnalysis.defectRisk.riskScore * 100)}/100 · {localGitAnalysis.defectRisk.riskLevel}</strong>
+                      <span className="text-[#777]">{localGitAnalysis.defectRisk.modelUsed}</span>
+                    </div>
+                  )}
+                  <div className="max-h-56 space-y-2 overflow-y-auto">
+                    {localGitAnalysis.testCandidates.length ? localGitAnalysis.testCandidates.map((candidate) => (
+                      <div key={candidate.testId} className="rounded-[5px] border border-[#222] bg-[#050505] p-3">
+                        <div className="flex items-center justify-between gap-3">
+                          <code className="truncate text-[12px] text-[#EDEDED]">{candidate.testId}</code>
+                          <span className="shrink-0 font-mono text-[11px] text-[#60A5FA]">
+                            {localModelScores.has(candidate.testId)
+                              ? `RF ${Math.round((localModelScores.get(candidate.testId) || 0) * 100)}% · ${candidate.impactType === 'direct_import' ? 'import match' : 'path match'}`
+                              : candidate.impactType === 'direct_import' ? 'Direct import match' : 'Path match'}
+                          </span>
+                        </div>
+                        <p className="mt-1 text-[11px] text-[#878787]">{candidate.evidence.join(' ')}</p>
+                      </div>
+                    )) : (
+                      <p className="text-[12px] text-[#878787]">No direct import or test-path matches were found.</p>
+                    )}
+                  </div>
+                  <div className="text-[11px] leading-relaxed text-[#777]">
+                    {localGitAnalysis.limitations.join(' ')}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
           <div className="flex flex-wrap items-center justify-between gap-4 pt-2">
-            <SecondaryButton size="sm" onClick={() => setSuccessProject(null)}>
+            <SecondaryButton size="sm" onClick={() => { setSuccessProject(null); setLocalGitAnalysis(null); setLocalGitError(null) }}>
               Import Another Project
             </SecondaryButton>
 
@@ -493,7 +708,7 @@ export function ImportProjectPage({ user, onNavigate, onProjectImported }: Impor
         /* IMPORT WIZARD TABS */
         <div className="space-y-6">
           {/* Navigation Tab Selector */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
             {[
               {
                 id: 'github_url',
@@ -506,6 +721,12 @@ export function ImportProjectPage({ user, onNavigate, onProjectImported }: Impor
                 title: 'Connect GitHub',
                 desc: 'Authorize GitHub account for personal & team repositories',
                 icon: GithubIcon,
+              },
+              {
+                id: 'local_git',
+                title: 'Track Local Git Repo',
+                desc: 'Compare local branches and working-tree changes',
+                icon: FolderGit2,
               },
               {
                 id: 'local_upload',
@@ -766,14 +987,22 @@ export function ImportProjectPage({ user, onNavigate, onProjectImported }: Impor
                     <div className="space-y-1">
                       <h4 className="text-[15px] font-bold text-[#EDEDED]">Authorize GitHub Integration</h4>
                       <p className="text-[13px] text-[#878787] leading-[20px]">
-                        Connect using a GitHub Personal Access Token (classic with <code className="text-[#60A5FA]">repo</code> scope or fine-grained token) to securely list your accessible repositories.
+                        Sign in with GitHub OAuth to access your public and private repositories directly, or paste a Personal Access Token below.
                       </p>
                     </div>
                   </div>
 
-                  <div className="space-y-2">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <PrimaryButton size="md" onClick={handleStartOAuth}>
+                      <GithubIcon className="h-4 w-4" />
+                      Connect with GitHub OAuth
+                    </PrimaryButton>
+                    <span className="text-[12px] text-[#64748B]">Scopes: read:user, user:email, repo (public + private)</span>
+                  </div>
+
+                  <div className="space-y-2 border-t border-[#1F1F1F] pt-4">
                     <label className="block text-[12.5px] font-medium text-[#A0A0A0]">
-                      GitHub Token
+                      Or connect with a Personal Access Token
                     </label>
                     <div className="flex gap-2">
                       <div className="relative flex-1">
@@ -977,6 +1206,74 @@ export function ImportProjectPage({ user, onNavigate, onProjectImported }: Impor
             </Card>
           )}
 
+          {activeTab === 'local_git' && (
+            <Card padded="lg" className="space-y-6">
+              <div className="space-y-1">
+                <h3 className="text-[17px] font-bold text-[#EDEDED]">Track a Local Git Repository</h3>
+                <p className="text-[13.5px] text-[#878787]">
+                  Compare local commits or your current working tree. Analysis stays on this machine and does not contact GitHub.
+                </p>
+              </div>
+
+              {localGitError && (
+                <div className="rounded-[6px] border border-[#DC5555]/30 bg-[#DC5555]/10 p-3.5 text-[13px] text-[#DC5555] flex items-center gap-2.5">
+                  <AlertCircle className="h-4 w-4 shrink-0" />
+                  <span>{localGitError}</span>
+                </div>
+              )}
+
+              <div className="space-y-1.5">
+                <label className="block text-[12.5px] font-medium text-[#A0A0A0]">Repository folder path</label>
+                <input
+                  type="text"
+                  value={localRepositoryPath}
+                  onChange={(event) => setLocalRepositoryPath(event.target.value)}
+                  placeholder="/home/you/projects/my-repository"
+                  className="w-full rounded-[6px] border border-[#2E2E2E] bg-[#0A0A0A] py-2.5 px-3 text-[13px] font-mono text-[#EDEDED] placeholder-[#64748B] focus:border-[#EDEDED] focus:outline-none"
+                />
+                <p className="text-[11px] text-[#64748B]">
+                  The folder must be inside a path listed in <code>LOCAL_REPOSITORY_ROOTS</code> in backend/.env.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                <div className="space-y-1.5">
+                  <label className="block text-[12.5px] font-medium text-[#A0A0A0]">Base reference</label>
+                  <input
+                    type="text"
+                    value={localBaseRef}
+                    onChange={(event) => setLocalBaseRef(event.target.value)}
+                    placeholder="main, HEAD~1, or commit SHA"
+                    className="w-full rounded-[6px] border border-[#2E2E2E] bg-[#0A0A0A] py-2 px-3 text-[13px] font-mono text-[#EDEDED] placeholder-[#64748B] focus:border-[#EDEDED] focus:outline-none"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="block text-[12.5px] font-medium text-[#A0A0A0]">Comparison target</label>
+                  <input
+                    type="text"
+                    value={localTargetRef}
+                    onChange={(event) => setLocalTargetRef(event.target.value)}
+                    placeholder="WORKTREE, branch, or commit SHA"
+                    className="w-full rounded-[6px] border border-[#2E2E2E] bg-[#0A0A0A] py-2 px-3 text-[13px] font-mono text-[#EDEDED] placeholder-[#64748B] focus:border-[#EDEDED] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-4 border-t border-[#2E2E2E] pt-4">
+                <p className="max-w-2xl text-[11.5px] leading-relaxed text-[#777]">
+                  Analysis reads Git diffs and static test-file links. Selected pytest files run only when you press Run; the app does not switch branches or push changes.
+                </p>
+                <PrimaryButton size="md" onClick={handleLocalGitSubmit} disabled={isSubmitting || !localRepositoryPath.trim()}>
+                  {isSubmitting ? (
+                    <><Loader2 className="h-4 w-4 animate-spin" /> Tracking &amp; Analyzing...</>
+                  ) : (
+                    <>Track &amp; Analyze<ArrowRight className="h-4 w-4" /></>
+                  )}
+                </PrimaryButton>
+              </div>
+            </Card>
+          )}
+
           {/* ===================================================================
               TAB 3: LOCAL PROJECT ZIP UPLOAD
           ==================================================================== */}
@@ -1130,7 +1427,7 @@ export function ImportProjectPage({ user, onNavigate, onProjectImported }: Impor
               <div className="flex flex-wrap items-center justify-between gap-4 border-t border-[#2E2E2E] pt-4">
                 <div className="flex items-center gap-2 text-[12px] text-[#878787]">
                   <Info className="h-4 w-4" />
-                  <span>Files are stored in private Supabase buckets with cryptographic SHA256 validation.</span>
+                  <span>Archives are stored privately under your account and are not extracted.</span>
                 </div>
 
                 <div className="flex items-center gap-3">

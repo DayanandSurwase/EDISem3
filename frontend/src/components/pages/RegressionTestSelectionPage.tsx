@@ -10,7 +10,7 @@ import {
   Square,
 } from 'lucide-react'
 import type { ChangesetAnalysis, RegressionTestCase, TestSuiteType } from '../../types/analysis'
-import { buildThresholdSweepSeries, projectCapture, projectRuntimeSaved } from '../../data/chartSeries'
+import { buildThresholdSweepSeries } from '../../data/chartSeries'
 import { PeakChartPanel } from '../charts/PeakChartPanel'
 import { Card, Chip, PrimaryButton, SecondaryButton, SectionHeader, TestStatusBadge } from '../ui/Primitives'
 
@@ -42,10 +42,7 @@ export function RegressionTestSelectionPage({
 
   const selectedIds = new Set(selectedTests.map((t) => t.id))
   const totalSec = selectedTests.reduce((acc, t) => acc + t.estimatedSec, 0)
-  const totalMin = Math.max(0.2, totalSec / 60)
-  // Shared with the threshold chart so the tiles and the PeakChart always agree.
-  const timeSavedPct = projectRuntimeSaved(selectedTests, changeset.fullSuiteMinutes)
-  const estimatedCapture = projectCapture(selectedTests)
+  const totalMin = totalSec / 60
   const sweepSeries = useMemo(
     () => buildThresholdSweepSeries(changeset, selectedTests),
     [changeset, selectedTests]
@@ -66,9 +63,9 @@ export function RegressionTestSelectionPage({
   })
 
   const presets = [
-    { label: 'Fast PR Gate', threshold: 0.85, desc: 'Ultra-fast core path sanity' },
-    { label: 'Balanced CI', threshold: 0.72, desc: 'Optimal speed vs capture' },
-    { label: 'Deep Release Safety', threshold: 0.55, desc: 'Broad transitive coverage' },
+    { label: 'Strict cutoff', threshold: 0.85, desc: 'Keep only highest scores' },
+    { label: 'Balanced cutoff', threshold: 0.72, desc: 'Middle score threshold' },
+    { label: 'Broad cutoff', threshold: 0.55, desc: 'Include lower scores' },
   ]
 
   return (
@@ -77,7 +74,7 @@ export function RegressionTestSelectionPage({
         kicker={`AI Test Selector · ${changeset.prNumber}`}
         title="Regression Test"
         highlight="Selection"
-        description="Adjust confidence thresholds or manually override test cases. CodeSentra AI ranks tests by AST proximity, co-failure history, and semantic impact."
+        description="Adjust the model score threshold or manually include files. Candidate files come from repository analysis; no test history is assumed. Running a selection executes code from the local repository, so use only a repository you trust."
         actions={
           <>
             {Object.keys(manualOverrides).length > 0 && (
@@ -167,19 +164,18 @@ export function RegressionTestSelectionPage({
           {/* Live projection */}
           <div className="mt-auto space-y-3 border-t border-line pt-5">
             <div className="text-[11px] font-semibold uppercase tracking-[0.08em] text-sage-deep">
-              Live Suite Tradeoff Projection
+                Current Selection
             </div>
             <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
               {[
                 {
-                  label: 'Selected',
+                  label: 'Selected candidates',
                   value: String(selectedTests.length),
                   aside: `/ ${changeset.tests.length}`,
                   tone: 'text-ink',
                 },
-                { label: 'Defect capture', value: `${estimatedCapture}%`, tone: 'text-sage-deep' },
-                { label: 'Est. runtime', value: `${totalMin.toFixed(1)}m`, tone: 'text-ink', icon: true },
-                { label: 'CI time saved', value: `${timeSavedPct}%`, tone: 'text-ink' },
+                { label: 'Average model score', value: selectedTests.length ? `${Math.round(selectedTests.reduce((sum, test) => sum + test.confidence, 0) / selectedTests.length * 100)}%` : '—', tone: 'text-sage-deep' },
+                { label: 'Observed duration', value: totalMin ? `${totalMin.toFixed(2)}m` : 'Not run', tone: 'text-ink' },
               ].map((tile) => (
                 <div key={tile.label} className="rounded-[14px] border border-line bg-mist px-4 py-3">
                   <div className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted">
@@ -196,11 +192,11 @@ export function RegressionTestSelectionPage({
               ))}
             </div>
             <div className="text-[12.5px] text-muted font-normal">
-              Skips{' '}
+              Not selected: {' '}
               <strong className="text-ink font-medium">
                 {(changeset.totalRepoTests - selectedTests.length).toLocaleString()}
               </strong>{' '}
-              unaffected regression specs across unrelated services.
+              other discovered test files. This is not a verified test-reduction or coverage claim.
             </div>
           </div>
         </Card>
@@ -208,15 +204,14 @@ export function RegressionTestSelectionPage({
         <div className="xl:col-span-4 flex flex-col gap-3">
           <PeakChartPanel
             series={sweepSeries}
-            defaultPeriod="Runtime"
-            title="Runtime saved"
-            updatedText="Cutoff sweep · 0.50 → 0.95"
+            defaultPeriod="Selected candidates"
+            title="Candidate files at cutoff"
+            updatedText="Live cutoff · 0.50 → 0.95"
             tone="sage"
             maxWidth={380}
           />
           <p className="px-1 text-center text-[12.5px] leading-[19px] text-muted">
-            The line sweeps every confidence cutoff; the headline follows your slider and overrides.
-            Switch to Capture or Suite size from the chart&apos;s pill.
+            Each point is the number of discovered files meeting that model score cutoff. No historical test runtime is estimated.
           </p>
         </div>
       </div>
